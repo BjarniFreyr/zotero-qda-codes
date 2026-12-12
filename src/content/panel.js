@@ -29,6 +29,17 @@ function escapeHTML(str) {
 		.replace(/"/g, "&quot;");
 }
 
+// The panel's stylesheet is loaded here, with the plugin version in its URL:
+// Firefox caches chrome:// stylesheets by URL until Zotero restarts, and a
+// fixed URL would keep an updated plugin on its old styles.
+(function loadStyleSheet() {
+	let args = window.arguments && window.arguments[0];
+	args = args && (args.wrappedJSObject || args);
+	let url = "chrome://qdacodes/content/panel.css";
+	url = args && args.qda && args.qda.styleSheetURL ? args.qda.styleSheetURL(url) : url;
+	window.windowUtils.loadSheetUsingURIString(url, window.windowUtils.AUTHOR_SHEET);
+})();
+
 var QDAPanel = {
 	qda: null,
 	libraryID: null,
@@ -39,7 +50,10 @@ var QDAPanel = {
 	docs: new Map(), // topItemID -> { title, label }
 	tree: null,
 	nodesByPath: new Map(),
-	selectedPath: null,
+	selectedPaths: new Set(), // codes picked in the tree (Ctrl+click adds more)
+	listedSegments: [], // segments shown on the right, in display order
+	selectedSegmentIDs: new Set(), // segments picked on the right
+	anchorSegmentID: null, // start of a Shift+click range
 	expanded: new Set(),
 	filterText: "",
 	notifierID: null,
@@ -96,7 +110,8 @@ var QDAPanel = {
 			if (libraryID && libraryID != this.libraryID) {
 				this.libraryID = libraryID;
 				this.scope = "library";
-				this.selectedPath = null;
+				this.selectedPaths = new Set();
+				this.selectedSegmentIDs = new Set();
 				this.fillScopeMenu();
 				this.reload();
 			}
@@ -118,6 +133,16 @@ var QDAPanel = {
 		this.$("include-children").addEventListener("change", () => this.renderSegments());
 		this.$("copy-button").addEventListener("click", () => this.copySegments());
 		this.$("note-button").addEventListener("click", () => this.createNote());
+		this.$("segments").addEventListener("keydown", (event) => {
+			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() == "a") {
+				event.preventDefault();
+				this.selectAllSegments();
+			}
+			else if (event.key == "Escape" && this.selectedSegmentIDs.size) {
+				event.preventDefault();
+				this.setSegmentSelection([]);
+			}
+		});
 		// The list of open documents changes when the user opens/closes tabs
 		window.addEventListener("focus", () => this.fillScopeMenu());
 	},
@@ -377,9 +402,10 @@ var QDAPanel = {
 		this.tree = tree;
 	},
 
-	async reload() {
-		let selected = this.selectedPath;
-		this.setStatus("Loading…");
+	// `quiet` reloads (after an edit) keep the status line, which may hold a
+	// message about that edit.
+	async reload({ quiet = false } = {}) {
+		if (!quiet) this.setStatus("Loading…");
 		try {
 			await this.loadSegments();
 		}
@@ -389,22 +415,23 @@ var QDAPanel = {
 			return;
 		}
 		this.segmentsByID = new Map(this.allSegments.map(s => [s.id, s]));
-		this.selectedPath = selected;
-		this.applyScope();
-		this.setStatus("");
+		// Keep the picked codes, the picked segments and the scroll position, so
+		// coding from the panel doesn't make the list jump.
+		this.applyScope({ keepScroll: true });
+		if (!quiet) this.setStatus("");
 	},
 
-	applyScope() {
+	applyScope({ keepScroll = false } = {}) {
 		this.segments = this.segmentsInScope();
 		this.buildTree();
-		if (this.selectedPath && !this.nodesByPath.has(this.selectedPath)) {
-			this.selectedPath = null;
+		for (let path of [...this.selectedPaths]) {
+			if (!this.nodesByPath.has(path)) this.selectedPaths.delete(path);
 		}
 		let docCount = new Set(this.segments.map(s => s.topID)).size;
 		this.$("summary").textContent =
 			`${this.segments.length} coded segment(s) in ${docCount} document(s)`;
 		this.renderTree();
-		this.renderSegments();
+		this.renderSegments({ keepScroll });
 	},
 
 	onNotify(event, type, ids, extraData) {
@@ -430,7 +457,7 @@ var QDAPanel = {
 		if (this.reloadTimer) clearTimeout(this.reloadTimer);
 		this.reloadTimer = setTimeout(() => {
 			this.reloadTimer = null;
-			this.reload();
+			this.reload({ quiet: true });
 		}, 600);
 	},
 
@@ -456,7 +483,7 @@ var QDAPanel = {
 			let hasChildren = node.sorted.length > 0;
 			let open = hasChildren && (this.expanded.has(node.path) || !!this.filterText);
 			let classes = ["node-row"];
-			if (node.path == this.selectedPath) classes.push("selected");
+			if (this.selectedPaths.has(node.path)) classes.push("selected");
 			if (!node.total.size) classes.push("empty");
 			if (!node.code) classes.push("virtual");
 
@@ -474,14 +501,17 @@ var QDAPanel = {
 				: `${node.total.size} segment(s) in subcodes`;
 			let row = h("div", {
 					className: classes.join(" "),
-					title: tooltip,
+					title: tooltip + "\nCtrl+click adds this code to the selection",
+					"data-path": node.path,
 					style: `padding-left: ${node.depth * 16 + 4}px`
 				},
 				twisty,
 				h("span", { className: "node-name", text: node.name }),
 				h("span", { className: "node-count", text: String(node.total.size) })
 			);
-			row.addEventListener("click", () => this.selectNode(node.path));
+			row.addEventListener("click", (event) => {
+				this.selectNode(node.path, { toggle: event.ctrlKey || event.metaKey || event.shiftKey });
+			});
 			row.addEventListener("dblclick", () => {
 				if (!hasChildren) return;
 				if (this.expanded.has(node.path)) this.expanded.delete(node.path);
@@ -497,8 +527,16 @@ var QDAPanel = {
 		container.scrollTop = scrollTop;
 	},
 
-	selectNode(path, { reveal = false } = {}) {
-		this.selectedPath = path;
+	// Plain click picks only this code; with `toggle` (Ctrl+click) the code is
+	// added to or removed from the picked codes, and their segments are summed.
+	selectNode(path, { reveal = false, toggle = false } = {}) {
+		if (toggle) {
+			if (this.selectedPaths.has(path)) this.selectedPaths.delete(path);
+			else this.selectedPaths.add(path);
+		}
+		else {
+			this.selectedPaths = new Set([path]);
+		}
 		if (reveal) {
 			let parts = path.split("/");
 			for (let i = 1; i < parts.length; i++) {
@@ -508,7 +546,9 @@ var QDAPanel = {
 		this.renderTree();
 		this.renderSegments();
 		if (reveal) {
-			document.querySelector("#code-tree .node-row.selected")?.scrollIntoView({ block: "nearest" });
+			let row = [...document.querySelectorAll("#code-tree .node-row.selected")]
+				.find(el => el.dataset.path == path);
+			row?.scrollIntoView({ block: "nearest" });
 		}
 	},
 
@@ -519,12 +559,30 @@ var QDAPanel = {
 		return null;
 	},
 
+	selectedNodes() {
+		return [...this.selectedPaths]
+			.map(path => this.nodesByPath.get(path))
+			.filter(Boolean)
+			.sort((a, b) => this.collator.compare(a.path, b.path));
+	},
+
+	nodeLabel(node) {
+		return node.path.split("/").join(" › ");
+	},
+
+	codesLabel(nodes, separator = " + ") {
+		return nodes.map(node => this.nodeLabel(node)).join(separator);
+	},
+
 	// ---------- Segments ----------
 
+	// Segments of all picked codes, each listed once
 	selectedSegments() {
-		let node = this.nodesByPath.get(this.selectedPath);
-		if (!node) return [];
-		let ids = this.$("include-children").checked ? node.total : node.direct;
+		let includeChildren = this.$("include-children").checked;
+		let ids = new Set();
+		for (let node of this.selectedNodes()) {
+			for (let id of (includeChildren ? node.total : node.direct)) ids.add(id);
+		}
 		let segments = [...ids].map(id => this.segmentsByID.get(id)).filter(Boolean);
 		segments.sort((a, b) => {
 			if (a.topID != b.topID) {
@@ -536,43 +594,57 @@ var QDAPanel = {
 		return segments;
 	},
 
-	renderSegments() {
-		let container = this.$("segments");
-		container.replaceChildren();
-		let node = this.nodesByPath.get(this.selectedPath);
-		let title = this.$("segments-title");
-		let copyButton = this.$("copy-button");
-		let noteButton = this.$("note-button");
+	// Segments the actions apply to: the picked ones, or all listed ones
+	actionSegments() {
+		let picked = this.listedSegments.filter(s => this.selectedSegmentIDs.has(s.id));
+		return picked.length ? picked : this.listedSegments;
+	},
 
-		if (!node) {
+	renderSegments({ keepScroll = false } = {}) {
+		let container = this.$("segments");
+		let scrollTop = container.scrollTop;
+		container.replaceChildren();
+		let nodes = this.selectedNodes();
+		let title = this.$("segments-title");
+		this.listedSegments = [];
+
+		if (!nodes.length) {
 			title.textContent = "Pick a code on the left";
-			copyButton.disabled = true;
-			noteButton.disabled = true;
+			this.selectedSegmentIDs = new Set();
+			this.updateSelectionUI();
 			container.append(h("div", {
 				className: "empty-state",
-				text: "Click a code to see the segments coded with it."
+				text: "Click a code to see the segments coded with it. Ctrl+click adds more codes."
 			}));
 			return;
 		}
 
 		let segments = this.selectedSegments();
+		this.listedSegments = segments;
+		let listedIDs = new Set(segments.map(s => s.id));
+		for (let id of [...this.selectedSegmentIDs]) {
+			if (!listedIDs.has(id)) this.selectedSegmentIDs.delete(id);
+		}
+
 		let docCount = new Set(segments.map(s => s.topID)).size;
-		title.textContent = node.path.split("/").join(" › ")
+		title.textContent = this.codesLabel(nodes)
 			+ ` — ${segments.length} segment(s) in ${docCount} document(s)`;
-		copyButton.disabled = !segments.length;
-		noteButton.disabled = !segments.length || !Zotero.Libraries.get(this.libraryID).editable;
+		title.title = title.textContent;
+		this.updateSelectionUI();
 
 		if (!segments.length) {
+			let node = nodes[0];
 			container.append(h("div", {
 				className: "empty-state",
-				text: node.direct.size || node.total.size
+				text: nodes.length == 1 && (node.direct.size || node.total.size)
 					? "No segments with this exact code. Check “Include subcodes” to see those of its subcodes."
-					: "No segments with this code in the current scope."
+					: nodes.length == 1
+						? "No segments with this code in the current scope."
+						: "No segments with these codes in the current scope."
 			}));
 			return;
 		}
 
-		let currentPrefix = node.path + "/";
 		let group = null;
 		let lastTopID = null;
 		for (let segment of segments) {
@@ -587,71 +659,236 @@ var QDAPanel = {
 				);
 				container.append(group);
 			}
-
-			let typeLabel = { highlight: "", underline: "underline", note: "note", text: "text", image: "image", ink: "ink" }[segment.type] || "";
-			let meta = h("div", { className: "segment-meta" },
-				segment.page ? h("span", { text: "p. " + segment.page }) : null,
-				typeLabel ? h("span", { text: typeLabel }) : null,
-				h("span", { className: "spacer" }),
-				h("button", {
-					className: "open-link",
-					title: "Open in document",
-					text: "Open ↗",
-					onClick: () => this.openSegment(segment)
-				})
-			);
-
-			let text = segment.text
-				? h("div", { className: "segment-text", text: segment.text })
-				: h("div", {
-					className: "segment-text placeholder",
-					text: segment.type == "image" ? "[image area]" : segment.type == "ink" ? "[ink]" : "[no text]"
-				});
-
-			let chips = h("div", { className: "segment-codes" });
-			for (let code of segment.codes) {
-				let label = this.qda.codeLabel(code);
-				let nodePath = this.pathForCode(code);
-				let isCurrent = node.code == code || (nodePath && nodePath.startsWith(currentPrefix));
-				let chip = h("span", {
-					className: "chip" + (isCurrent ? " current" : ""),
-					title: "Show segments for this code",
-					text: label
-				});
-				if (nodePath) {
-					chip.addEventListener("click", () => this.selectNode(nodePath, { reveal: true }));
-				}
-				chips.append(chip);
-			}
-
-			let card = h("div", { className: "segment", style: `--seg-color: ${segment.color}` },
-				meta,
-				text,
-				segment.comment ? h("div", { className: "segment-comment", text: segment.comment }) : null,
-				chips
-			);
-			card.addEventListener("dblclick", () => this.openSegment(segment));
-			group.append(card);
+			group.append(this.segmentCard(segment, nodes));
 		}
-		container.scrollTop = 0;
+		container.scrollTop = keepScroll ? scrollTop : 0;
 	},
 
-	openSegment(segment) {
+	segmentCard(segment, nodes) {
+		let typeLabel = { highlight: "", underline: "underline", note: "note", text: "text", image: "image", ink: "ink" }[segment.type] || "";
+		let meta = h("div", { className: "segment-meta" },
+			segment.page ? h("span", { text: "p. " + segment.page }) : null,
+			typeLabel ? h("span", { text: typeLabel }) : null
+		);
+
+		let text = segment.text
+			? h("div", { className: "segment-text", text: segment.text })
+			: h("div", {
+				className: "segment-text placeholder",
+				text: segment.type == "image" ? "[image area]" : segment.type == "ink" ? "[ink]" : "[no text]"
+			});
+
+		let chips = h("div", { className: "segment-codes" });
+		for (let code of segment.codes) {
+			let nodePath = this.pathForCode(code);
+			let isCurrent = nodes.some(node => node.code == code
+				|| (nodePath && nodePath.startsWith(node.path + "/")));
+			let chip = h("span", {
+				className: "chip" + (isCurrent ? " current" : ""),
+				title: "Show segments for this code (Ctrl+click adds it to the picked codes)",
+				text: this.qda.codeLabel(code)
+			});
+			chip.addEventListener("click", (event) => {
+				event.stopPropagation();
+				if (nodePath) {
+					this.selectNode(nodePath, { reveal: true, toggle: event.ctrlKey || event.metaKey });
+				}
+			});
+			chips.append(chip);
+		}
+
+		let card = h("div", {
+				className: "segment" + (this.selectedSegmentIDs.has(segment.id) ? " selected" : ""),
+				style: `--seg-color: ${segment.color}`,
+				title: "Click: open in the document · Double-click: also bring Zotero to the front\n"
+					+ "Ctrl+click / Shift+click: select several · Right-click: add or remove codes"
+			},
+			meta,
+			text,
+			segment.comment ? h("div", { className: "segment-comment", text: segment.comment }) : null,
+			chips
+		);
+		card.dataset.id = segment.id;
+
+		// Ctrl/Shift+click select cards, so they must not start a text selection
+		card.addEventListener("mousedown", (event) => {
+			if (event.button == 0 && (event.shiftKey || event.ctrlKey || event.metaKey)) {
+				event.preventDefault();
+			}
+		});
+		card.addEventListener("click", (event) => this.onSegmentClick(event, segment));
+		card.addEventListener("dblclick", (event) => {
+			if (event.shiftKey || event.ctrlKey || event.metaKey) return;
+			this.openSegment(segment, { focus: true });
+		});
+		card.addEventListener("contextmenu", (event) => {
+			event.preventDefault();
+			if (!this.selectedSegmentIDs.has(segment.id)) {
+				this.setSegmentSelection([segment.id], segment.id);
+			}
+			this.showSegmentMenu(event.screenX, event.screenY);
+		});
+		return card;
+	},
+
+	onSegmentClick(event, segment) {
+		if (event.button != 0) return;
+		this.$("segments").focus({ preventScroll: true });
+		if (event.shiftKey && this.anchorSegmentID != null) {
+			let ids = this.listedSegments.map(s => s.id);
+			let from = ids.indexOf(this.anchorSegmentID);
+			let to = ids.indexOf(segment.id);
+			if (from != -1 && to != -1) {
+				let range = ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+				let keep = event.ctrlKey || event.metaKey ? [...this.selectedSegmentIDs] : [];
+				this.setSegmentSelection([...keep, ...range], this.anchorSegmentID);
+				return;
+			}
+		}
+		if (event.ctrlKey || event.metaKey || event.shiftKey) {
+			let ids = new Set(this.selectedSegmentIDs);
+			if (ids.has(segment.id)) ids.delete(segment.id);
+			else ids.add(segment.id);
+			this.setSegmentSelection(ids, segment.id);
+			return;
+		}
+		// The user was selecting text to copy: don't jump to the document
+		let selection = window.getSelection();
+		if (selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) {
+			return;
+		}
+		this.setSegmentSelection([segment.id], segment.id);
+		this.openSegment(segment);
+	},
+
+	setSegmentSelection(ids, anchorID = null) {
+		this.selectedSegmentIDs = new Set(ids);
+		this.anchorSegmentID = anchorID;
+		this.updateSelectionUI();
+	},
+
+	selectAllSegments() {
+		this.setSegmentSelection(this.listedSegments.map(s => s.id));
+	},
+
+	// Updates the highlighted cards and the action buttons without re-rendering
+	updateSelectionUI() {
+		for (let card of document.querySelectorAll("#segments .segment")) {
+			card.classList.toggle("selected", this.selectedSegmentIDs.has(parseInt(card.dataset.id)));
+		}
+		let picked = this.selectedSegmentIDs.size;
+		let any = this.listedSegments.length > 0;
+		let copyButton = this.$("copy-button");
+		let noteButton = this.$("note-button");
+		copyButton.textContent = picked ? `Copy ${picked} selected` : "Copy segments";
+		noteButton.textContent = picked ? `Create note from ${picked} selected` : "Create note from segments";
+		copyButton.disabled = !any;
+		noteButton.disabled = !any || !Zotero.Libraries.get(this.libraryID).editable;
+		this.$("selection-info").textContent = picked
+			? `${picked} selected · right-click to add or remove codes · Esc clears`
+			: "";
+	},
+
+	// Opens the segment's annotation in Zotero's reader. Without `focus` the
+	// panel stays in front, so several segments can be browsed in a row.
+	openSegment(segment, { focus = false } = {}) {
 		let win = Zotero.getMainWindow();
 		if (!win) return;
 		win.ZoteroPane.viewAttachment(segment.attachmentID, null, false, {
 			location: { annotationID: segment.key }
 		});
-		win.focus();
+		if (focus) {
+			win.focus();
+		}
+		else {
+			// Opening a tab may raise the main window; take the focus back
+			setTimeout(() => window.focus(), 150);
+		}
+	},
+
+	// ---------- Right-click menu on segments ----------
+
+	pickedSegments() {
+		return this.listedSegments.filter(s => this.selectedSegmentIDs.has(s.id));
+	},
+
+	showSegmentMenu(screenX, screenY) {
+		let segments = this.pickedSegments();
+		if (!segments.length) return;
+		let items = segments.map(s => s.item);
+		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		let popup = this.$("segment-menu");
+		popup.replaceChildren();
+
+		let add = (label, onCommand, attrs = {}) => {
+			let menuitem = document.createXULElement("menuitem");
+			menuitem.setAttribute("label", label);
+			for (let [key, value] of Object.entries(attrs)) menuitem.setAttribute(key, value);
+			if (onCommand) menuitem.addEventListener("command", onCommand);
+			popup.appendChild(menuitem);
+			return menuitem;
+		};
+		let separator = () => popup.appendChild(document.createXULElement("menuseparator"));
+
+		let n = segments.length;
+		add(n == 1 ? "Add or remove codes…" : `Add or remove codes on ${n} segments…`,
+			() => this.openPicker(items, screenX, screenY),
+			editable ? {} : { disabled: "true" });
+
+		// The codes already on the picked segments: a checked code is on all of
+		// them (click removes it); a partial one is on some (click adds it to all).
+		let codes = new Set();
+		for (let segment of segments) {
+			for (let code of segment.codes) codes.add(code);
+		}
+		if (codes.size) {
+			separator();
+			add(n == 1 ? "Codes on this segment" : "Codes on the selected segments", null, { disabled: "true" });
+			let sorted = [...codes].sort((a, b) => this.collator.compare(
+				this.qda.codePathLabel(a), this.qda.codePathLabel(b)));
+			for (let code of sorted) {
+				let withTag = segments.filter(s => s.codes.includes(code)).length;
+				let all = withTag == n;
+				let label = this.qda.codePathLabel(code) + (all ? "" : `  (on ${withTag} of ${n} — click adds to all)`);
+				let attrs = { type: "checkbox" };
+				if (all) attrs.checked = "true";
+				if (!editable) attrs.disabled = "true";
+				add(label, () => this.toggleCode(items, code, all), attrs);
+			}
+		}
+
+		separator();
+		add("Open in document", () => this.openSegment(segments[0], { focus: true }));
+		add("Select all segments", () => this.selectAllSegments(), { acceltext: "Ctrl+A" });
+
+		popup.openPopupAtScreen(screenX, screenY, true);
+	},
+
+	async toggleCode(items, code, remove) {
+		let n = items.length;
+		await this.qda.toggleCode(items, code, remove);
+		let label = this.qda.codePathLabel(code);
+		this.setStatus(remove
+			? `Code “${label}” removed from ${n} segment(s).`
+			: `Code “${label}” applied to ${n} segment(s).`);
+	},
+
+	// Opens the same code picker used in the reader, for the picked segments
+	openPicker(items, screenX, screenY) {
+		// Let the context menu close first
+		setTimeout(() => {
+			this.qda.openPalette(null, items, { x: screenX, y: screenY }, { win: window, fromPanel: true });
+		}, 0);
 	},
 
 	// ---------- Actions ----------
 
 	copySegments() {
-		let node = this.nodesByPath.get(this.selectedPath);
-		let segments = this.selectedSegments();
-		if (!node || !segments.length) return;
-		let lines = [`Code: ${node.path.split("/").join(" › ")} (${segments.length} segment(s))`, ""];
+		let nodes = this.selectedNodes();
+		let segments = this.actionSegments();
+		if (!nodes.length || !segments.length) return;
+		let heading = nodes.length == 1 ? "Code" : "Codes";
+		let lines = [`${heading}: ${this.codesLabel(nodes, "; ")} (${segments.length} segment(s))`, ""];
 		let lastTopID = null;
 		for (let segment of segments) {
 			if (segment.topID != lastTopID) {
@@ -671,9 +908,9 @@ var QDAPanel = {
 	},
 
 	async createNote() {
-		let node = this.nodesByPath.get(this.selectedPath);
-		let segments = this.selectedSegments();
-		if (!node || !segments.length) return;
+		let nodes = this.selectedNodes();
+		let segments = this.actionSegments();
+		if (!nodes.length || !segments.length) return;
 		let noteButton = this.$("note-button");
 		noteButton.disabled = true;
 		this.setStatus("Creating note…");
@@ -685,8 +922,8 @@ var QDAPanel = {
 				segments.map(s => s.item),
 				{ collectionID, noHeader: true }
 			);
-			let path = node.path.split("/").join(" › ");
-			let heading = `<h1>Code: ${escapeHTML(path)}</h1>\n`
+			let name = (nodes.length == 1 ? "Code: " : "Codes: ") + this.codesLabel(nodes, "; ");
+			let heading = `<h1>${escapeHTML(name)}</h1>\n`
 				+ `<p>${segments.length} segment(s) · ${escapeHTML(this.scopeLabel())} · `
 				+ `${escapeHTML(new Date().toLocaleString())}</p>\n`;
 			let html = note.getNote().replace(/^(<div[^>]*>)/, "$1" + heading);
@@ -694,7 +931,7 @@ var QDAPanel = {
 			await note.saveTx();
 
 			let where = collectionID ? `in the collection “${this.scopeLabel()}”` : "at the library root";
-			this.setStatus(`Note “Code: ${path}” created ${where}.`);
+			this.setStatus(`Note “${name}” created ${where}.`);
 			let pane = Zotero.getActiveZoteroPane();
 			if (pane) {
 				await pane.selectItem(note.id);
@@ -705,7 +942,7 @@ var QDAPanel = {
 			this.setStatus("Error creating the note: " + e);
 		}
 		finally {
-			noteButton.disabled = false;
+			this.updateSelectionUI();
 		}
 	}
 };

@@ -11,10 +11,16 @@ Object.assign(QDACodes, {
 	MAX_RESULTS: 60,
 	_paletteSheetWindows: new Set(),
 
+	// Firefox caches chrome:// stylesheets by URL until Zotero restarts, so the
+	// version in the URL makes an updated plugin load its new styles.
+	styleSheetURL(url) {
+		return url + "?v=" + encodeURIComponent(this.version || "");
+	},
+
 	ensurePaletteSheet(win) {
 		if (this._paletteSheetWindows.has(win)) return;
 		let utils = win.windowUtils;
-		utils.loadSheetUsingURIString(this.PALETTE_CSS, utils.AUTHOR_SHEET);
+		utils.loadSheetUsingURIString(this.styleSheetURL(this.PALETTE_CSS), utils.AUTHOR_SHEET);
 		this._paletteSheetWindows.add(win);
 		win.addEventListener("unload", () => this._paletteSheetWindows.delete(win), { once: true });
 	},
@@ -22,7 +28,7 @@ Object.assign(QDACodes, {
 	removePaletteSheets() {
 		for (let win of this._paletteSheetWindows) {
 			try {
-				win.windowUtils.removeSheetUsingURIString(this.PALETTE_CSS, win.windowUtils.AUTHOR_SHEET);
+				win.windowUtils.removeSheetUsingURIString(this.styleSheetURL(this.PALETTE_CSS), win.windowUtils.AUTHOR_SHEET);
 			}
 			catch (e) {}
 		}
@@ -39,18 +45,20 @@ Object.assign(QDACodes, {
 		return (text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
 	},
 
-	openPalette(reader, items, screenPos) {
+	// `reader` is null when the picker is opened from the codes panel; then
+	// `options.win` is the window to show it in.
+	openPalette(reader, items, screenPos, options = {}) {
 		try {
-			this._openPalette(reader, items, screenPos);
+			this._openPalette(reader, items, screenPos, options);
 		}
 		catch (e) {
 			Zotero.logError(e);
 		}
 	},
 
-	_openPalette(reader, items, screenPos) {
+	_openPalette(reader, items, screenPos, options = {}) {
 		if (!items.length) return;
-		let win = reader._window || Zotero.getMainWindow();
+		let win = reader?._window || options.win || Zotero.getMainWindow();
 		let doc = win.document;
 		this.ensurePaletteSheet(win);
 		doc.getElementById(this.PALETTE_ID)?.hidePopup();
@@ -65,6 +73,7 @@ Object.assign(QDACodes, {
 
 		let state = {
 			reader,
+			fromPanel: !!options.fromPanel,
 			items,
 			libraryID: items[0].libraryID,
 			openPath: [], // open nodes, one per column starting from the second
@@ -108,10 +117,10 @@ Object.assign(QDACodes, {
 			if (event.target === panel) panel.remove();
 		});
 
-		(reader._popupset || doc.getElementById("mainPopupSet") || doc.documentElement).appendChild(panel);
+		(reader?._popupset || doc.getElementById("mainPopupSet") || doc.documentElement).appendChild(panel);
 		this.renderPalette(state);
-		if (screenPos) {
-			panel.openPopupAtScreen(screenPos.x, screenPos.y, false);
+		if (screenPos || !reader) {
+			panel.openPopupAtScreen(screenPos?.x || 0, screenPos?.y || 0, false);
 		}
 		else {
 			panel.openPopup(reader._iframe, "overlap", 60, 60, false);
@@ -320,12 +329,14 @@ Object.assign(QDACodes, {
 		let spacer = h("span", "qp-spacer");
 		footer.append(spacer);
 
-		let panelLink = h("button", "qp-link", "Codes panel");
-		panelLink.addEventListener("click", () => {
-			state.panel.hidePopup();
-			this.runInChrome(() => this.openPanel({ attachmentID: state.items[0].parentID }));
-		});
-		footer.append(panelLink);
+		if (!state.fromPanel) {
+			let panelLink = h("button", "qp-link", "Codes panel");
+			panelLink.addEventListener("click", () => {
+				state.panel.hidePopup();
+				this.runInChrome(() => this.openPanel({ attachmentID: state.items[0].parentID }));
+			});
+			footer.append(panelLink);
+		}
 
 		let unused = this.unusedCodes(state.libraryID);
 		if (unused.length) {
