@@ -31,8 +31,9 @@ QDACodes = {
 	pendingLibraries: new Set(),
 	collator: new Intl.Collator(undefined, { sensitivity: "base", numeric: true }),
 
-	init({ id }) {
+	init({ id, version }) {
 		this.id = id;
+		this.version = version;
 		this.setDefaultPrefs();
 		this.prefix = this.readPrefix();
 		this.loadCodebook();

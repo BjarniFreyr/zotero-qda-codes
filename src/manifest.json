@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "QDA Codes",
-  "version": "0.5.2",
+  "version": "0.6.4",
   "description": "QDA-style coding of annotations in the Zotero reader: apply tags that start with \"cod:\" from the annotation context menu, a code picker or keyboard shortcuts, and retrieve coded segments in a panel.",
   "author": "Claude (Anthropic)",
   "icons": {
