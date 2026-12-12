@@ -1,0 +1,29 @@
+<vbox id="qdacodes-prefs">
+	<groupbox>
+		<hbox align="center">
+			<label control="qdacodes-pref-prefix" value="Code prefix:"/>
+			<html:input type="text" id="qdacodes-pref-prefix" size="12" placeholder="cod:"/>
+		</hbox>
+		<html:p class="qdacodes-pref-help">
+			Tags that start with this prefix are treated as codes (for example <html:code>cod:</html:code>,
+			<html:code>code:</html:code> or <html:code>#</html:code>). Existing tags are not renamed: after changing
+			the prefix, only tags that start with the new prefix appear as codes. Takes effect when you leave
+			the field or press Enter.
+		</html:p>
+
+		<hbox align="center">
+			<label control="qdacodes-pref-repeat" value="Reapply last code: Ctrl+Shift+"/>
+			<html:input type="text" id="qdacodes-pref-repeat" size="2" maxlength="1"
+				preference="extensions.qdacodes.repeatKey" placeholder="D"/>
+		</hbox>
+		<hbox align="center">
+			<label control="qdacodes-pref-palette" value="Open the code picker: Ctrl+Shift+"/>
+			<html:input type="text" id="qdacodes-pref-palette" size="2" maxlength="1"
+				preference="extensions.qdacodes.paletteKey" placeholder="E"/>
+		</hbox>
+		<html:p class="qdacodes-pref-help">
+			Use a single letter (⌘⇧ instead of Ctrl+Shift on macOS). Avoid letters Zotero already uses with
+			Ctrl+Shift, such as A, C, K, L, N, O, R, S and Y.
+		</html:p>
+	</groupbox>
+</vbox>
