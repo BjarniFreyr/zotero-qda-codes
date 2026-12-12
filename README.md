@@ -89,3 +89,7 @@ The same values, plus the saved data, are in **Settings → Advanced → Config 
 - `src/content/panel.*`: the codes panel window.
 - `src/prefs.xhtml`: the plugin's section in Zotero's settings.
 - `build.ps1`: packages `src/` into an `.xpi`.
+
+## License
+
+[MIT](LICENSE).
