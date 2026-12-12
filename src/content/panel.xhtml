@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet href="chrome://global/skin/global.css" type="text/css"?>
+<?xml-stylesheet href="chrome://qdacodes/content/panel.css" type="text/css"?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul"
+		xmlns:html="http://www.w3.org/1999/xhtml"
+		id="qdacodes-panel"
+		windowtype="qdacodes:panel"
+		title="QDA Codes Panel"
+		width="1150"
+		height="760"
+		persist="screenX screenY width height sizemode">
+	<html:div id="app">
+		<html:header id="toolbar">
+			<html:span class="field-label">Library</html:span>
+			<menulist id="library-select"><menupopup/></menulist>
+			<html:span class="field-label">Scope</html:span>
+			<menulist id="scope-select"><menupopup/></menulist>
+			<html:span id="summary"></html:span>
+			<html:button id="refresh-button" title="Reload">↻ Reload</html:button>
+		</html:header>
+		<html:main id="split">
+			<html:section id="codes-pane">
+				<html:input id="code-filter" type="search" placeholder="Filter codes…"/>
+				<html:div id="tree-options">
+					<html:label><html:input id="hide-empty" type="checkbox"/> Hide codes without segments</html:label>
+				</html:div>
+				<html:div id="code-tree" tabindex="0"></html:div>
+			</html:section>
+			<html:section id="segments-pane">
+				<html:div id="segments-header">
+					<html:div id="segments-title-row">
+						<html:h2 id="segments-title">Pick a code on the left</html:h2>
+						<html:div id="segments-actions">
+							<html:label><html:input id="include-children" type="checkbox" checked="checked"/> Include subcodes</html:label>
+							<html:button id="copy-button" disabled="disabled">Copy segments</html:button>
+							<html:button id="note-button" disabled="disabled">Create note from segments</html:button>
+						</html:div>
+					</html:div>
+					<html:div id="status"></html:div>
+				</html:div>
+				<html:div id="segments"></html:div>
+			</html:section>
+		</html:main>
+	</html:div>
+	<script src="chrome://qdacodes/content/panel.js"/>
+</window>
