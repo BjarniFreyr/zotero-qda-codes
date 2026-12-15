@@ -422,11 +422,49 @@ QDACodes = {
 		let list = (this.recent.get(libraryID) || []).filter(c => c != code);
 		list.unshift(code);
 		this.recent.set(libraryID, list.slice(0, this.MAX_RECENT));
+		this.saveRecent();
+	},
+
+	saveRecent() {
 		let data = this.storedForOtherPrefixes(this.PREF_RECENT);
 		for (let [id, codes] of this.recent) {
 			data[id] = [...codes, ...(data[id] || [])];
 		}
 		Zotero.Prefs.set(this.PREF_RECENT, JSON.stringify(data), true);
+	},
+
+	// The tag name of `code` with its path replaced by `path`, keeping the
+	// library's spacing after the prefix ("cod: a/b" -> "cod: c/d")
+	codeWithPath(code, path) {
+		let head = code.slice(0, this.prefix.length);
+		if (code.charAt(this.prefix.length) == " ") head += " ";
+		return head + path;
+	},
+
+	// Renames codes on every annotation of the library, and in the codebook and
+	// recent codes. `renames` is a list of [oldCode, newCode]; when newCode
+	// already exists, the two codes are merged.
+	async renameCodes(libraryID, renames) {
+		for (let [oldCode, newCode] of renames) {
+			let tagID = Zotero.Tags.getID(oldCode);
+			if (!tagID) continue;
+			let itemIDs = await Zotero.Tags.getTagItems(libraryID, tagID);
+			if (itemIDs.length) {
+				await Zotero.Tags.rename(libraryID, oldCode, newCode);
+			}
+		}
+		let map = new Map(renames);
+		let book = this.codebook.get(libraryID);
+		if (book) {
+			this.codebook.set(libraryID, new Set([...book].map(c => map.get(c) || c)));
+			this.saveCodebook();
+		}
+		let recent = this.recent.get(libraryID);
+		if (recent) {
+			this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
+			this.saveRecent();
+		}
+		await this.refreshLibrary(libraryID);
 	},
 
 	// Recent codes that still exist (in the codebook or in use)

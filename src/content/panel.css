@@ -59,7 +59,7 @@ window {
 	min-height: 0;
 }
 
-#codes-pane {
+#left-pane {
 	width: 340px;
 	min-width: 220px;
 	display: flex;
@@ -69,9 +69,120 @@ window {
 	overflow: hidden;
 }
 
+#docs-section {
+	flex: none;
+	height: 36%;
+	min-height: 90px;
+	max-height: 80%;
+	display: flex;
+	flex-direction: column;
+	border-bottom: 1px solid var(--border);
+	resize: vertical;
+	overflow: hidden;
+}
+
+#codes-section {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.section-header {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 8px 10px 0;
+}
+
+.section-title {
+	font-weight: 600;
+	text-transform: uppercase;
+	font-size: 11px;
+	letter-spacing: 0.04em;
+	color: var(--fg-muted);
+}
+
+.section-info {
+	flex: 1;
+	color: var(--fg-muted);
+	font-size: 11px;
+}
+
+.section-info.active {
+	color: var(--accent);
+}
+
+.link-button {
+	border: none;
+	background: none;
+	padding: 0;
+	color: var(--accent);
+	cursor: pointer;
+	font: inherit;
+	font-size: 11px;
+}
+
+.link-button:hover {
+	text-decoration: underline;
+}
+
+.link-button:disabled {
+	color: var(--fg-muted);
+	cursor: default;
+	text-decoration: none;
+}
+
+#doc-filter,
 #code-filter {
-	margin: 8px;
+	margin: 6px 8px;
 	padding: 4px 6px;
+}
+
+#doc-list {
+	flex: 1;
+	overflow: auto;
+	padding: 0 0 8px;
+	outline: none;
+}
+
+.doc-row {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 8px;
+	cursor: default;
+	user-select: none;
+}
+
+.doc-row:hover {
+	background: var(--bg-hover);
+}
+
+.doc-row input {
+	margin: 0;
+	flex: none;
+}
+
+.doc-name {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.doc-row.active {
+	background: var(--bg-selected);
+}
+
+.doc-row.active .doc-name {
+	color: var(--accent);
+	font-weight: 600;
+}
+
+/* When some documents are active, the others are dimmed */
+#doc-list.filtering .doc-row:not(.active) .doc-name {
+	color: var(--fg-muted);
 }
 
 #tree-options {
@@ -178,6 +289,30 @@ window {
 
 #segments-actions label {
 	color: var(--fg-muted);
+}
+
+#search-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin-top: 8px;
+}
+
+#segment-search {
+	flex: 1;
+	max-width: 560px;
+	padding: 4px 6px;
+}
+
+#search-info {
+	color: var(--fg-muted);
+	font-size: 12px;
+}
+
+mark.hit {
+	background: light-dark(#ffe58f, #6b5a12);
+	color: inherit;
+	border-radius: 2px;
 }
 
 #status {
@@ -324,4 +459,9 @@ panel.qdacodes-palette {
 	--fill-secondary: var(--fg-muted);
 	--fill-quinary: var(--border);
 	--color-accent: var(--accent);
+}
+
+.empty-state.small {
+	margin-top: 16px;
+	font-size: 12px;
 }

@@ -58,7 +58,12 @@ Only annotations stored in Zotero are supported. Annotations embedded in the PDF
 
 Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in an annotation's menu. From the annotation menu, the panel opens already filtered to that document.
 
-- **Code tree:** on the left, with the number of segments for each code. A branch's number adds up its own segments and those of its subcodes, counting each segment once. Codes without segments are dimmed and can be hidden. The filter box searches the code path.
+- **Documents:** at the top left, the documents of the current scope that have coded segments, with how many each has. As in MAXQDA, you can **activate** documents by clicking them or ticking their box. When some documents are active, the code counts and the segments only come from them. When none is active, segments from all documents are shown. **All** activates every document in the list (handy after typing in the document filter) and **None** deactivates them all. Double-clicking a document opens it.
+- **Code tree:** at the bottom left, with the number of segments for each code. A branch's number adds up its own segments and those of its subcodes, counting each segment once. Codes without segments are dimmed and can be hidden. The filter box searches the code path. **Expand** and **Collapse** open or close every branch.
+- **Renaming codes:** right-click a code and choose **Rename code…** (or select it and press F2).
+  - The code is renamed on every annotation of the library, and its subcodes move along with it.
+  - Typing a path with `/` moves the code to another level, for example `theme/subtheme`.
+  - If the new name is a code that already exists, the panel asks before merging the two.
 - **Several codes at once:** click a code to see its segments, and **Ctrl+click** (⌘+click on macOS) other codes to add their segments to the list. A segment that has more than one of the chosen codes is listed once.
 - **Segments:** on the right, the segments for the chosen codes, grouped by work (author, year and title), with page, text, comment and every code on each segment. "Include subcodes" controls whether segments of child codes are included.
 - **Opening a segment:** clicking a segment opens its document in Zotero right at that annotation, and the panel stays in front so you can go through segments one after another. Double-clicking also brings the Zotero window to the front. Clicking a code chip on a segment switches the panel to that code (Ctrl+click adds it).
@@ -66,8 +71,15 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
 - **Coding from the panel:** right-click the selected segments for a menu with:
   - **Add or remove codes…**, which opens the same code picker as in the reader for those segments;
   - the codes already on them: a checked code is on every selected segment and clicking removes it; a partial one is on only some and clicking adds it to the rest.
+- **Searching segments:** the box above the segments filters the listed segments. It searches the text, comment, codes, document and page, ignoring case and accents, and highlights the matches.
+  - Several words find segments with all of them.
+  - `"exact phrase"` finds those words together.
+  - `-word` leaves out segments that have it.
+  - `a OR b` finds segments with either.
+
+  With no code picked, the search goes through every coded segment. Ctrl+F jumps to the box and Esc clears it.
 - **Scope:** the entire library, a collection (with subcollections) or an open document.
-- **Copy segments:** copies the segments as plain text, with work, page, comment and codes. When segments are selected, only those are copied.
+- **Copy segments:** copies the segments as plain text, with work, page, comment and codes. When segments are selected, only those are copied. Otherwise every listed segment is copied, so the search and the active documents count.
 - **Create note from segments:** creates a Zotero note titled "Code: …" (or "Codes: …") with citations linked to the PDFs, like Zotero's own "Add Note from Annotations". When segments are selected, only those go into the note. It goes into the collection of the current scope or, for the other scopes, to the library root.
 - The panel refreshes by itself when you code or uncode annotations.
 
