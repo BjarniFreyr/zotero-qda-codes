@@ -18,12 +18,30 @@
 			<html:button id="refresh-button" title="Reload">↻ Reload</html:button>
 		</html:header>
 		<html:main id="split">
-			<html:section id="codes-pane">
-				<html:input id="code-filter" type="search" placeholder="Filter codes…"/>
-				<html:div id="tree-options">
-					<html:label><html:input id="hide-empty" type="checkbox"/> Hide codes without segments</html:label>
+			<html:section id="left-pane">
+				<html:div id="docs-section">
+					<html:div class="section-header">
+						<html:span class="section-title">Documents</html:span>
+						<html:span id="docs-info" class="section-info"></html:span>
+						<html:button id="docs-all" class="link-button" title="Activate every document in the list">All</html:button>
+						<html:button id="docs-none" class="link-button" title="Deactivate all documents (shows segments from every document)">None</html:button>
+					</html:div>
+					<html:input id="doc-filter" type="search" placeholder="Filter documents…"/>
+					<html:div id="doc-list" tabindex="0"></html:div>
 				</html:div>
-				<html:div id="code-tree" tabindex="0"></html:div>
+				<html:div id="codes-section">
+					<html:div class="section-header">
+						<html:span class="section-title">Codes</html:span>
+						<html:span class="section-info"></html:span>
+						<html:button id="codes-expand" class="link-button" title="Open every branch of the code tree">Expand</html:button>
+						<html:button id="codes-collapse" class="link-button" title="Close every branch of the code tree">Collapse</html:button>
+					</html:div>
+					<html:input id="code-filter" type="search" placeholder="Filter codes…"/>
+					<html:div id="tree-options">
+						<html:label><html:input id="hide-empty" type="checkbox"/> Hide codes without segments</html:label>
+					</html:div>
+					<html:div id="code-tree" tabindex="0"></html:div>
+				</html:div>
 			</html:section>
 			<html:section id="segments-pane">
 				<html:div id="segments-header">
@@ -34,6 +52,12 @@
 							<html:button id="copy-button" disabled="disabled">Copy segments</html:button>
 							<html:button id="note-button" disabled="disabled">Create note from segments</html:button>
 						</html:div>
+					</html:div>
+					<html:div id="search-row">
+						<html:input id="segment-search" type="search"
+							placeholder="Search segments…   words · &quot;exact phrase&quot; · -exclude · OR"
+							title="Searches the text, comment, codes, document and page of the listed segments, ignoring case and accents.&#10;Several words: segments with all of them. &quot;exact phrase&quot;: those words together.&#10;-word: leave out segments with it. a OR b: segments with either.&#10;Ctrl+F focuses this box; Esc clears it."/>
+						<html:span id="search-info"></html:span>
 					</html:div>
 					<html:div id="status-row">
 						<html:span id="status"></html:span>
@@ -46,6 +70,7 @@
 	</html:div>
 	<popupset>
 		<menupopup id="segment-menu"/>
+		<menupopup id="code-menu"/>
 	</popupset>
 	<script src="chrome://qdacodes/content/panel.js"/>
 </window>
