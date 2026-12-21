@@ -207,6 +207,9 @@ var QDAPanel = {
 		if (this.reloadTimer) {
 			clearTimeout(this.reloadTimer);
 		}
+		if (this._openSegmentTimer) {
+			clearTimeout(this._openSegmentTimer);
+		}
 	},
 
 	$(id) {
@@ -246,13 +249,25 @@ var QDAPanel = {
 		this.$("codes-new").addEventListener("click", () => this.createCode());
 		this.$("codes-expand").addEventListener("click", () => this.expandAll());
 		this.$("codes-collapse").addEventListener("click", () => this.collapseAll());
-		this.$("code-tree").addEventListener("keydown", (event) => {
+		let codeTree = this.$("code-tree");
+		codeTree.addEventListener("keydown", (event) => {
 			if (event.key == "F2" && this.selectedPaths.size == 1) {
 				event.preventDefault();
 				let node = this.nodesByPath.get([...this.selectedPaths][0]);
 				if (node) this.renameNode(node);
+				return;
+			}
+			this.onTreeKey(event);
+		});
+		// Dragging codes onto other codes (move or merge), or to the top level
+		codeTree.addEventListener("dragover", event => this.onTreeDragOver(event));
+		codeTree.addEventListener("dragleave", (event) => {
+			if (!event.relatedTarget || !codeTree.contains(event.relatedTarget)) {
+				this.setDropTarget(null);
 			}
 		});
+		codeTree.addEventListener("drop", event => this.onTreeDrop(event));
+		codeTree.addEventListener("dragend", () => this.endTreeDrag());
 		this.$("doc-filter").addEventListener("input", (event) => {
 			this.docFilterText = fold(event.target.value.trim());
 			this.renderDocs();
@@ -344,6 +359,9 @@ var QDAPanel = {
 			else if (event.key == "Escape" && this.selectedSegmentIDs.size) {
 				event.preventDefault();
 				this.setSegmentSelection([]);
+			}
+			else {
+				this.onSegmentsKey(event);
 			}
 		});
 		// The list of open documents changes when the user opens/closes tabs
@@ -916,11 +934,16 @@ var QDAPanel = {
 		let container = this.$("code-tree");
 		let scrollTop = container.scrollTop;
 		container.replaceChildren();
+		// Shown only while a subcode is dragged, over the top of the tree: drop
+		// there to move it to the top level
+		container.append(h("div", { className: "root-drop-zone", text: "Drop here to move to the top level" }));
 		container.append(this.uncodedRow());
 		if (!this.tree || !this.tree.sorted.length) {
 			container.append(h("div", { className: "empty-state", text: "No codes found." }));
 			return;
 		}
+		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		let pinned = this.qda.pinnedCodes(this.libraryID);
 		for (let node of this.visibleNodes()) {
 			let hasChildren = node.sorted.length > 0;
 			let open = this.nodeOpen(node);
@@ -954,6 +977,16 @@ var QDAPanel = {
 				});
 				memoIcon.addEventListener("dblclick", event => event.stopPropagation());
 			}
+			let slot = node.code ? this.pinSlot(pinned, node) : 0;
+			let pinMark = slot
+				? h("span", {
+					className: "pin-mark",
+					text: "★",
+					title: `Pinned in quick-code slot ${slot}: ${this.qda.quickShortcutLabel(slot)} in the reader, `
+						+ `Alt+${slot} in the code picker`
+				})
+				: null;
+			if (slot) tooltip += `\nPinned: quick-code slot ${slot}`;
 			let row = h("div", {
 					className: classes.join(" "),
 					title: tooltip + (excluded ? "\nExcluded: its segments are left out of the list" : "")
@@ -965,9 +998,14 @@ var QDAPanel = {
 				excluded ? h("span", { className: "exclude-mark", text: "−" }) : null,
 				meta && meta.color ? this.codeDot(meta.color) : null,
 				h("span", { className: "node-name", text: node.name }),
+				pinMark,
 				memoIcon,
 				h("span", { className: "node-count", text: String(node.total.size) })
 			);
+			if (editable) {
+				row.setAttribute("draggable", "true");
+				row.addEventListener("dragstart", event => this.onTreeDragStart(event, node));
+			}
 			row.addEventListener("click", (event) => {
 				if (event.altKey) {
 					this.toggleExclude(node.path);
@@ -1031,6 +1069,8 @@ var QDAPanel = {
 	// codes, which combine with OR or AND.
 	selectNode(path, { reveal = false, toggle = false } = {}) {
 		this.uncodedMode = false;
+		// Where the arrow keys move from
+		this.treeCursor = path;
 		if (toggle) {
 			if (this.selectedPaths.has(path)) this.selectedPaths.delete(path);
 			else this.selectedPaths.add(path);
@@ -1089,6 +1129,256 @@ var QDAPanel = {
 		this.renderTree();
 	},
 
+	// ---------- Keyboard in the code tree ----------
+
+	// ↑↓ move the selection through the visible codes; → opens a branch (or
+	// goes to its first subcode); ← closes it (or goes to the parent code)
+	onTreeKey(event) {
+		if (event.target !== this.$("code-tree")) return;
+		if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+		let key = event.key;
+		if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(key)) return;
+		event.preventDefault();
+		let nodes = this.visibleNodes();
+		if (!nodes.length) return;
+		let current = this.treeCursorNode(nodes);
+		if (!current) {
+			this.selectTreeRow(nodes[0].path);
+			return;
+		}
+		let index = nodes.indexOf(current);
+		if (key == "ArrowDown") {
+			if (index < nodes.length - 1) this.selectTreeRow(nodes[index + 1].path);
+		}
+		else if (key == "ArrowUp") {
+			if (index > 0) this.selectTreeRow(nodes[index - 1].path);
+		}
+		else if (key == "ArrowRight") {
+			if (!current.sorted.length) return;
+			if (!this.nodeOpen(current)) {
+				this.expanded.add(current.path);
+				this.renderTree();
+				this.scrollTreeRowIntoView(current.path);
+			}
+			else {
+				let child = current.sorted.find(n => this.nodeVisible(n));
+				if (child) this.selectTreeRow(child.path);
+			}
+		}
+		else {
+			if (this.nodeOpen(current) && this.expanded.has(current.path)) {
+				this.expanded.delete(current.path);
+				this.renderTree();
+				this.scrollTreeRowIntoView(current.path);
+				return;
+			}
+			let separator = this.qda.HIERARCHY_SEPARATOR;
+			let parentPath = current.path.split(separator).slice(0, -1).join(separator);
+			if (parentPath && this.nodesByPath.has(parentPath)) {
+				this.selectTreeRow(parentPath);
+			}
+		}
+	},
+
+	// The node the keyboard moves from: the last code picked, if still picked
+	// and visible, else the first picked one that is visible
+	treeCursorNode(nodes) {
+		let visible = new Set(nodes);
+		let cursor = this.treeCursor && this.nodesByPath.get(this.treeCursor);
+		if (cursor && visible.has(cursor) && this.selectedPaths.has(cursor.path)) return cursor;
+		return nodes.find(n => this.selectedPaths.has(n.path)) || null;
+	},
+
+	selectTreeRow(path) {
+		this.selectNode(path);
+		this.scrollTreeRowIntoView(path);
+	},
+
+	scrollTreeRowIntoView(path) {
+		let row = [...document.querySelectorAll("#code-tree .node-row[data-path]")]
+			.find(el => el.dataset.path == path);
+		row?.scrollIntoView({ block: "nearest" });
+	},
+
+	// ---------- Drag and drop in the code tree ----------
+
+	DRAG_TYPE: "application/x-qdacodes-path",
+
+	onTreeDragStart(event, node) {
+		if (!Zotero.Libraries.get(this.libraryID).editable) {
+			event.preventDefault();
+			return;
+		}
+		this._drag = { path: node.path };
+		event.dataTransfer.setData(this.DRAG_TYPE, node.path);
+		event.dataTransfer.setData("text/plain", this.nodeLabel(node));
+		event.dataTransfer.effectAllowed = "move";
+		let tree = this.$("code-tree");
+		tree.classList.add("dragging");
+		// The top-level drop zone only makes sense for subcodes
+		tree.classList.toggle("dragging-nested", node.depth > 0);
+	},
+
+	endTreeDrag() {
+		this._drag = null;
+		this.setDropTarget(null);
+		let tree = this.$("code-tree");
+		tree.classList.remove("dragging", "dragging-nested");
+	},
+
+	setDropTarget(el) {
+		if (this._dropTarget && this._dropTarget !== el) {
+			this._dropTarget.classList.remove("drop-target");
+		}
+		this._dropTarget = el;
+		if (el) el.classList.add("drop-target");
+	},
+
+	// Where a drag over `eventTarget` would drop: { node } for a code row,
+	// { root: true } for the top level, or null when it can't drop there
+	dropTargetFor(eventTarget) {
+		let source = this._drag && this.nodesByPath.get(this._drag.path);
+		if (!source) return null;
+		let row = eventTarget.closest && eventTarget.closest(".node-row[data-path]");
+		if (row) {
+			let target = this.nodesByPath.get(row.dataset.path);
+			if (!target || !this.canDropOn(source, target)) return null;
+			return { node: target, el: row };
+		}
+		// The top-level zone, or empty space in the tree
+		if (source.depth == 0) return null;
+		let zone = this.$("code-tree").querySelector(".root-drop-zone");
+		return { root: true, el: zone };
+	},
+
+	// Whether `source` can be moved under or merged into `target`: never
+	// onto itself or into its own subtree, and not onto its own parent
+	// unless that parent is a code to merge into
+	canDropOn(source, target) {
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let s = source.path.toLowerCase();
+		let t = target.path.toLowerCase();
+		if (t == s || t.startsWith(s + separator)) return false;
+		let parent = s.split(separator).slice(0, -1).join(separator);
+		return t != parent || !!target.code;
+	},
+
+	onTreeDragOver(event) {
+		if (!this._drag || !Array.from(event.dataTransfer.types || []).includes(this.DRAG_TYPE)) return;
+		let drop = this.dropTargetFor(event.target);
+		if (!drop) {
+			this.setDropTarget(null);
+			event.dataTransfer.dropEffect = "none";
+			return;
+		}
+		event.preventDefault();
+		event.dataTransfer.dropEffect = "move";
+		this.setDropTarget(drop.el || null);
+	},
+
+	onTreeDrop(event) {
+		if (!this._drag) return;
+		event.preventDefault();
+		let sourcePath = this._drag.path;
+		let drop = this.dropTargetFor(event.target);
+		this.endTreeDrag();
+		if (!drop) return;
+		let targetPath = drop.node ? drop.node.path : null;
+		// The dialog opens once the drop has finished
+		setTimeout(() => this.dropNode(sourcePath, targetPath), 0);
+	},
+
+	// A code dropped on another code (`targetPath`) or on the top level (null):
+	// asks whether to move it there as a subcode or merge it into the target
+	async dropNode(sourcePath, targetPath) {
+		if (!Zotero.Libraries.get(this.libraryID).editable) return;
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let source = this.nodesByPath.get(sourcePath);
+		let target = targetPath === null ? null : this.nodesByPath.get(targetPath);
+		if (!source || (targetPath !== null && !target)) return;
+		let nodes = this.subtreeNodes(source);
+		let codes = nodes.flatMap(n => n.codes);
+		if (!codes.length) return;
+		let annotations = this.annotationCount(codes);
+		let subcodes = nodes.filter(n => n.code && n != source).length;
+		let label = this.nodeLabel(source);
+		let withSubcodes = subcodes ? `, with its ${subcodes} subcode(s)` : "";
+
+		let actions = [];
+		let movePath = target ? target.path + separator + source.name : source.name;
+		if (movePath.toLowerCase() != source.path.toLowerCase()) {
+			let plan = this.planMove(source, movePath);
+			if (plan.renames.length) {
+				actions.push({ kind: "move", path: movePath, plan });
+			}
+		}
+		if (target && target.code && this.canDropOn(source, target)) {
+			let plan = this.planMove(source, target.path);
+			if (plan.renames.length) {
+				actions.push({ kind: "merge", path: target.path, plan });
+			}
+		}
+		if (!actions.length) return;
+
+		let moveLabel = movePath.split(separator).join(" › ");
+		let targetLabel = target ? this.nodeLabel(target) : "";
+		let lines = [];
+		let move = actions.find(a => a.kind == "move");
+		let merge = actions.find(a => a.kind == "merge");
+		if (move) {
+			lines.push((target ? "• Move as subcode: " : "• Move to the top level: ")
+				+ `“${label}”${withSubcodes} becomes “${moveLabel}”.`
+				+ (move.plan.merges.length
+					? ` ${move.plan.merges.length} code(s) with that name already exist there and will be merged.`
+					: ""));
+		}
+		if (merge) {
+			lines.push(`• Merge into “${targetLabel}”: its annotations get “${targetLabel}” instead`
+				+ (subcodes ? `, its subcodes move under it` : "")
+				+ `, and “${label}” no longer exists.`);
+		}
+		let message = `“${label}”${withSubcodes} was dropped `
+			+ (target ? `on “${targetLabel}”.` : "on the top level.")
+			+ `\n\n${lines.join("\n")}`
+			+ `\n\n${annotations} annotation(s) in the whole library will change. This can't be undone.`;
+
+		let prompt = Services.prompt;
+		let actionLabel = a => (a.kind == "move"
+			? (target ? "Move as subcode" : "Move to top level")
+			: `Merge into “${target.name}”`);
+		// Cancel is the second button: the default, and what Esc and closing give
+		let flags = prompt.BUTTON_POS_0 * prompt.BUTTON_TITLE_IS_STRING
+			+ prompt.BUTTON_POS_1 * prompt.BUTTON_TITLE_CANCEL
+			+ prompt.BUTTON_POS_1_DEFAULT;
+		if (actions.length > 1) {
+			flags += prompt.BUTTON_POS_2 * prompt.BUTTON_TITLE_IS_STRING;
+		}
+		let title = target ? "Move or merge code" : "Move code";
+		let button = prompt.confirmEx(window, title, message, flags,
+			actionLabel(actions[0]), null, actions[1] ? actionLabel(actions[1]) : null, null, {});
+		let action = button == 0 ? actions[0] : button == 2 ? actions[1] : null;
+		if (!action) return;
+
+		if (action.kind == "move") {
+			this.setStatus("Moving…");
+			let skipped = await this.executeMove(source, action.path, action.plan.renames, "Error moving the code: ");
+			if (skipped === null) return;
+			let path = this.canonicalPath(action.path);
+			if (path) this.selectNode(path, { reveal: true });
+			this.setStatus(`Code “${label}” moved to “${moveLabel}” (${annotations} annotation(s)).`
+				+ (skipped ? ` ${skipped} item(s) you can't edit kept the old code.` : ""));
+		}
+		else {
+			this.setStatus("Merging…");
+			let skipped = await this.executeMove(source, action.path, action.plan.renames, "Error merging the code: ");
+			if (skipped === null) return;
+			let path = this.canonicalPath(action.path);
+			if (path) this.selectNode(path, { reveal: true });
+			this.setStatus(`Code “${label}” merged into “${targetLabel}” (${annotations} annotation(s)).`
+				+ (skipped ? ` ${skipped} item(s) you can't edit kept the old code.` : ""));
+		}
+	},
+
 	// ---------- Right-click menu on codes ----------
 
 	showCodeMenu(node, screenX, screenY) {
@@ -1130,8 +1420,36 @@ var QDAPanel = {
 			item.addEventListener("command", () => this.setNodeColor(node, value));
 			colorPopup.appendChild(item);
 		}
+		// The branch's color on every code below it, in one step
+		let subcodes = this.subtreeNodes(node).filter(n => n.code && n != node);
+		if (subcodes.length) {
+			colorPopup.appendChild(document.createXULElement("menuseparator"));
+			let apply = document.createXULElement("menuitem");
+			apply.setAttribute("label", `Apply color to subcodes (${subcodes.length})`);
+			if (current) {
+				apply.className = "menuitem-iconic";
+				apply.setAttribute("image", this.swatchImage(current));
+			}
+			else {
+				apply.setAttribute("disabled", "true");
+				apply.setAttribute("tooltiptext", "Give this code a color first");
+			}
+			apply.addEventListener("command", () => this.applyColorToSubcodes(node));
+			colorPopup.appendChild(apply);
+		}
 		colorMenu.appendChild(colorPopup);
 		popup.appendChild(colorMenu);
+		if (node.code) {
+			let slot = this.pinSlot(this.qda.pinnedCodes(this.libraryID), node);
+			if (slot) {
+				add("Unpin", () => this.toggleNodePin(node), { acceltext: `★ ${slot}` });
+			}
+			else {
+				let full = this.qda.pinnedCodes(this.libraryID).length >= this.qda.MAX_PINNED;
+				add(full ? `Pin for quick coding (all ${this.qda.MAX_PINNED} slots used)` : "Pin for quick coding",
+					() => this.toggleNodePin(node), full ? { disabled: "true" } : {});
+			}
+		}
 		separator();
 		if (this.excludedPaths.has(node.path)) {
 			add("Stop excluding", () => this.toggleExclude(node.path), { acceltext: "Alt+click" });
@@ -1463,6 +1781,63 @@ var QDAPanel = {
 		this.setStatus(color
 			? `Color of “${this.nodeLabel(node)}” set to ${this.qda.colorName(color).toLowerCase()}.`
 			: `Color removed from “${this.nodeLabel(node)}”.`);
+	},
+
+	// Gives every code below `node` the color of `node`
+	applyColorToSubcodes(node) {
+		if (!node.code || !Zotero.Libraries.get(this.libraryID).editable) return;
+		let color = this.qda.getCodeMeta(this.libraryID, node.code).color;
+		if (!color) return;
+		let codes = this.subtreeNodes(node).filter(n => n.code && n != node).map(n => n.code);
+		if (!codes.length) return;
+		let changed;
+		try {
+			changed = this.qda.setCodesColor(this.libraryID, codes, color);
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error setting the color: " + e);
+			return;
+		}
+		let colorName = this.qda.colorName(color).toLowerCase();
+		this.setStatus(changed
+			? `Color ${colorName} applied to ${changed} subcode(s) of “${this.nodeLabel(node)}”.`
+			: `Every subcode of “${this.nodeLabel(node)}” is already ${colorName}.`);
+	},
+
+	// ---------- Pinned codes ----------
+
+	// The quick-code slot (1–9) of a node's code among `pinned`, or 0
+	pinSlot(pinned, node) {
+		if (!node.code) return 0;
+		let key = this.qda.codeKey(node.code);
+		return pinned.findIndex(c => this.qda.codeKey(c) == key) + 1;
+	},
+
+	toggleNodePin(node) {
+		if (!node.code) return;
+		let pinnedNow;
+		try {
+			pinnedNow = this.qda.togglePin(this.libraryID, node.code);
+		}
+		catch (e) {
+			this.setStatus(e.message || String(e));
+			return;
+		}
+		if (pinnedNow) {
+			let slot = this.pinSlot(this.qda.pinnedCodes(this.libraryID), node);
+			this.setStatus(`“${this.nodeLabel(node)}” pinned in slot ${slot}: `
+				+ `${this.qda.quickShortcutLabel(slot)} applies it in the reader, Alt+${slot} in the code picker.`);
+		}
+		else {
+			this.setStatus(`“${this.nodeLabel(node)}” unpinned.`);
+		}
+	},
+
+	// Called by QDACodes when the pinned codes change
+	onPinsChanged(libraryID) {
+		if (libraryID != this.libraryID || !this.tree) return;
+		this.renderTree();
 	},
 
 	// The bar under the title with the memo of the one picked code
@@ -2113,6 +2488,81 @@ var QDAPanel = {
 		}
 		this.setSegmentSelection([segment.id], segment.id);
 		this.openSegment(segment);
+	},
+
+	// Keys in the segment list (when the list itself has the focus):
+	// ↑↓ select the next/previous segment and show it in the reader,
+	// Enter opens it and brings Zotero to the front, C opens the code
+	// picker for the selected segments, E edits the selected one's comment
+	onSegmentsKey(event) {
+		let container = this.$("segments");
+		if (event.target !== container || this.viewMode != "segments") return;
+		if (!this.$("meta-editor").hidden || this.commentEdit) return;
+		if (event.ctrlKey || event.metaKey || event.altKey) return;
+		let key = event.key;
+		let segments = this.listedSegments;
+		if (!segments.length) return;
+		let current = this.currentSegment();
+		if (key == "ArrowDown" || key == "ArrowUp") {
+			if (event.shiftKey) return;
+			event.preventDefault();
+			let index = current ? segments.indexOf(current) : -1;
+			let next = index == -1
+				? (key == "ArrowDown" ? 0 : segments.length - 1)
+				: Math.max(0, Math.min(segments.length - 1, index + (key == "ArrowDown" ? 1 : -1)));
+			if (next == index) return;
+			let segment = segments[next];
+			this.setSegmentSelection([segment.id], segment.id);
+			this.segmentCardElement(segment.id)?.scrollIntoView({ block: "nearest" });
+			this.openSegmentSoon(segment);
+		}
+		else if (key == "Enter") {
+			if (!current) return;
+			event.preventDefault();
+			this.openSegment(current, { focus: true });
+		}
+		else if (event.shiftKey) {
+			return;
+		}
+		else if (key == "c" || key == "C") {
+			let picked = this.pickedSegments();
+			if (!picked.length || !Zotero.Libraries.get(this.libraryID).editable) return;
+			event.preventDefault();
+			let card = this.segmentCardElement((current || picked[0]).id);
+			let rect = card ? card.getBoundingClientRect() : container.getBoundingClientRect();
+			this.openPicker(picked.map(s => s.item),
+				window.mozInnerScreenX + rect.left + 20,
+				window.mozInnerScreenY + Math.min(rect.bottom, container.getBoundingClientRect().bottom - 40));
+		}
+		else if (key == "e" || key == "E") {
+			let picked = this.pickedSegments();
+			if (picked.length != 1 || !this.canEditSegment(picked[0])) return;
+			event.preventDefault();
+			this.startCommentEdit(picked[0]);
+		}
+	},
+
+	// The segment the keys act on: the anchor of the selection, else the
+	// first selected segment
+	currentSegment() {
+		let picked = this.pickedSegments();
+		if (!picked.length) return null;
+		return picked.find(s => s.id == this.anchorSegmentID) || picked[0];
+	},
+
+	segmentCardElement(segmentID) {
+		return [...document.querySelectorAll("#segments .segment")]
+			.find(el => el.dataset.id == String(segmentID)) || null;
+	},
+
+	// Opens the segment in the reader shortly after the last arrow key, so
+	// holding the key doesn't open every segment on the way
+	openSegmentSoon(segment) {
+		if (this._openSegmentTimer) clearTimeout(this._openSegmentTimer);
+		this._openSegmentTimer = setTimeout(() => {
+			this._openSegmentTimer = null;
+			if (this.listedSegments.includes(segment)) this.openSegment(segment);
+		}, 120);
 	},
 
 	setSegmentSelection(ids, anchorID = null) {

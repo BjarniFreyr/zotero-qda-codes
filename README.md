@@ -23,7 +23,9 @@ Works with Zotero 7 or later.
 
 The context menu of an annotation gets only a few items, so it doesn't grow too long:
 
-- **Recent codes:** the last 5 codes applied, with their full path (e.g. `us › sources`). One click applies the code; clicking a code marked with ✓ removes it.
+- **Pinned codes:** your pinned codes come first, marked with ★ and their quick-code shortcut (Ctrl+Shift+1…9). See [Pinned codes](#pinned-codes-and-quick-coding-19).
+- **Recent codes:** the last codes applied that aren't pinned, with their full path (e.g. `us › sources`): 5 of them, or fewer when you have many pinned codes, so the menu stays short. One click applies the code; clicking a code marked with ✓ removes it.
+- **Code in-vivo:** when one annotation is selected and its highlighted text is short (60 characters or fewer), **Code in-vivo: “…”** turns that text into a code and applies it, as in-vivo coding in QDA software. Spaces are tidied and `/` becomes `-`, so it is always a single-level code. If the code already exists (in any case or spacing), it is reused.
 - **Code annotation…** (Ctrl+Shift+E): opens the code picker.
 - **Codes panel…:** opens the panel filtered to this document.
 
@@ -34,7 +36,8 @@ A floating panel that grows sideways instead of downwards:
 - **Columns:** the first column shows the top-level codes. Clicking a branch (›) opens its subcodes in the next column, like the column view in the macOS Finder. If the branch is also a code itself, it appears at the top of its column as "(itself)".
 - **Apply and remove:** clicking a code applies or removes it. ✓ means every selected annotation has the code, and – means only some of them do. The small box at the left of a branch applies the branch's own code without opening it.
 - **Several codes in a row:** the picker stays open after each click. Esc closes it.
-- **Recent:** the last codes applied appear as buttons at the top.
+- **Pinned and recent:** your pinned codes appear as buttons at the top with their slot numbers (1–9), followed by the last codes applied that aren't pinned. **Alt+1…Alt+9** (with the search box empty) applies or removes the code in that slot. With nothing pinned, the first recent codes get the slot numbers instead.
+- **Keyboard in the columns:** with the search box empty, **↓/↑** move a cursor through the current column (the first press starts at the top of the first column), **→** opens the highlighted branch in the next column, **←** goes back to the parent in the previous column, and **Enter** or **Space** applies or removes the highlighted code (on a branch without a code of its own, it opens the branch). The focus stays in the search box, so typing a letter starts a search right away.
 - **Search:** type part of a name to search all levels, ignoring accents. ↑↓ choose a result and Enter applies or removes it. Esc clears the search.
 - **Create a code:** if what you typed isn't an existing code, the last row offers "Create code … and apply it". Use `/` to create subcodes (`theme/subtheme`). New codes follow the library's convention, with or without a space after `cod:`.
 - **Colors:** codes that have a color show a small dot in their color, in the columns, the search results and the recent codes.
@@ -46,8 +49,13 @@ When several annotations are selected in the sidebar, everything applies to all 
 
 - **Ctrl+Shift+D:** reapplies the last code used. Typical flow: highlight a passage, then press Ctrl+Shift+D.
 - **Ctrl+Shift+E:** opens the code picker.
+- **Ctrl+Shift+1…9:** applies the pinned code in that slot, or removes it when every selected annotation already has it. A short message confirms what happened (or says that the slot is empty). With nothing pinned, the keys use the recent codes instead (1 is the last one applied).
 
 On macOS, use ⌘ instead of Ctrl. The shortcuts work in reader tabs and in readers opened in a separate window.
+
+### Pinned codes and quick coding (1–9)
+
+Pin up to 9 codes you use all the time: right-click a code in the Codes panel's tree and choose **Pin for quick coding** (or **Unpin**). Codes take the slots 1 to 9 in the order you pin them, and unpinning frees a slot. Pinned codes show ★ in the code tree (the tooltip names the slot), come first in the annotation menu and in the code picker, and are applied with **Ctrl+Shift+1…9** in the reader (⌘⇧1…9 on macOS) or **Alt+1…9** in the code picker. Pins are kept per library on this computer, follow their code when it is renamed or merged, and go away when it is deleted.
 
 ### Codebook
 
@@ -66,6 +74,7 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
 - **Documents:** at the top left, the documents of the current scope that have coded segments, with how many each has. As in MAXQDA, you can **activate** documents by clicking them or ticking their box. When some documents are active, the code counts and the segments only come from them. When none is active, segments from all documents are shown. **All** activates every document in the list (handy after typing in the document filter) and **None** deactivates them all. Double-clicking a document opens it.
 - **Code tree:** at the bottom left, with the number of segments for each code. A branch's number adds up its own segments and those of its subcodes, counting each segment once. Codes without segments are dimmed and can be hidden. The filter box searches the code path, ignoring case and accents. Codes that differ only in case (`Theme` and `theme`) appear as one code. **Expand** and **Collapse** open or close every branch.
 - **Creating codes:** **New** in the Codes header creates a code in the codebook, ready to apply. Use `/` for levels (`theme/subtheme`). Right-click a code and choose **New subcode…** to create one under it.
+- **Moving codes by drag and drop:** in an editable library, drag a code onto another code. A dialog shows how many annotations change and offers **Move as subcode** (the code, with its subcodes, goes under the target: `target › code`), **Merge into “target”** (only when the target is a code itself) or **Cancel**, which is the default. To move a subcode back to the top level, drag it to the **Drop here to move to the top level** strip that appears at the top of the tree, or to the empty space below the codes. A code can't be dropped onto itself or into its own subcodes, and every annotation is changed together, as when renaming.
 - **Renaming codes:** right-click a code and choose **Rename code…** (or select it and press F2).
   - The code is renamed on every annotation of the library, and its subcodes move along with it.
   - Typing a path with `/` moves the code to another level, for example `theme/subtheme`.
@@ -73,7 +82,7 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
   - All annotations are renamed together: if something goes wrong, none of them is changed.
 - **Merging codes:** right-click a code and choose **Merge into…**, then type the full path of an existing code. The annotations of the merged code get the target code instead, and its subcodes move under the target. The panel shows how many annotations change and asks before merging.
 - **Deleting codes:** right-click a code and choose **Delete code…**. The code and its subcodes are removed from every annotation of the library and from the codebook; the annotations themselves are kept. The panel tells you how many subcodes and annotations are affected and asks first. This can't be undone.
-- **Code colors and memos:** right-click a code and choose **Code memo & color…** to open an editor with the code's color (or none) and a multi-line memo for its definition, inclusion and exclusion criteria and analytical notes. Ctrl+Enter saves and Esc cancels. **Set color** in the same menu changes the color in one step. Codes with a color show a dot in the tree and on segment code chips; codes with a memo show ✎ (click it to edit), and their tooltip previews the memo. When one code is picked, its memo appears under the segments title with an **Edit** button, or a **+ Add memo** link when it has none.
+- **Code colors and memos:** right-click a code and choose **Code memo & color…** to open an editor with the code's color (or none) and a multi-line memo for its definition, inclusion and exclusion criteria and analytical notes. Ctrl+Enter saves and Esc cancels. **Set color** in the same menu changes the color in one step; on a code with subcodes, **Apply color to subcodes** at the bottom of that submenu gives all of them the code's own color at once. Codes with a color show a dot in the tree and on segment code chips; codes with a memo show ✎ (click it to edit), and their tooltip previews the memo. When one code is picked, its memo appears under the segments title with an **Edit** button, or a **+ Add memo** link when it has none.
 - **Several codes at once (OR / AND):** click a code to see its segments, and **Ctrl+click** (⌘+click on macOS) other codes to pick them too. The **Any (OR)** / **All (AND)** switch above the segments decides how they combine: *Any* lists segments with at least one of the codes (each listed once), *All* only segments that have every one of them.
 - **Excluding codes (NOT):** **Alt+click** (Option+click on macOS) a code, or right-click it and choose **Exclude from query**, to leave its segments out of the list. Excluded codes are struck through in red with a `−`. With only excluded codes, the list shows every coded segment except theirs. Alt+click again or **Stop excluding** brings them back; Ctrl+click moves an excluded code to the picked ones, and a plain click picks one code and clears the exclusions. "Include subcodes" also applies to excluded codes. The title spells the query out, for example `A AND B NOT C`, and **Clear** next to it resets it.
 - **Segments:** on the right, the segments for the chosen codes, grouped by work (author, year and title), with page, text, comment and every code on each segment. Image annotations show a thumbnail of the selected area (Zotero creates it when the document is opened in the reader; until then, the segment shows “[image area]”). "Include subcodes" controls whether segments of child codes are included.
@@ -83,6 +92,8 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
 - **Opening a segment:** clicking a segment opens its document in Zotero right at that annotation, and the panel stays in front so you can go through segments one after another. Double-clicking also brings the Zotero window to the front. Clicking a code chip on a segment switches the panel to that code (Ctrl+click adds it).
 - **Editing comments:** hover a segment and click **Edit comment** (or **+ Comment**), or right-click it and choose **Edit comment…**, to edit the annotation's comment (your analytical memo on that passage) right in the card. Ctrl+Enter saves and Esc cancels. This works for annotations you can edit.
 - **Selecting segments:** Ctrl+click picks several segments, Shift+click picks a range, Ctrl+A picks all of them and Esc clears the selection.
+- **Keyboard in the segment list:** click a segment (or the list) and use **↓/↑** to select the next or previous segment. Each one is shown in the reader as you go, while the panel keeps the focus, so you can step through the coded quotes. **Enter** opens the selected segment and brings Zotero to the front, **C** opens the code picker for the selected segments, and **E** edits the comment of the selected segment.
+- **Keyboard in the code tree:** click the tree and use **↓/↑** to pick the next or previous visible code (its segments are listed right away), **→** to open a closed branch (or go to its first subcode) and **←** to close an open branch (or go to the parent code). F2 renames the picked code.
 - **Coding from the panel:** right-click the selected segments for a menu with:
   - **Add or remove codes…**, which opens the same code picker as in the reader for those segments;
   - the codes already on them: a checked code is on every selected segment and clicking removes it; a partial one is on only some and clicking adds it to the rest.
@@ -125,13 +136,14 @@ The same values, plus the saved data, are in **Settings → Advanced → Config 
 - `extensions.qdacodes.prefix`, `extensions.qdacodes.repeatKey`, `extensions.qdacodes.paletteKey`: the settings above.
 - `extensions.qdacodes.codebook`: the saved codebook, as JSON.
 - `extensions.qdacodes.recent`: recent codes, as JSON.
+- `extensions.qdacodes.pinned`: pinned codes (quick-code slots), as JSON.
 - `extensions.qdacodes.codeMeta`: code colors and memos, as JSON.
 - `extensions.qdacodes.syncCodebookNote`: the sync setting above.
 
 ## Project layout
 
 - `src/bootstrap.js`: plugin entry point (Zotero 7 bootstrap API).
-- `src/qda-codes.js`: codes, codebook, recent codes, code colors and memos, the codebook sync note, context menu and shortcuts.
+- `src/qda-codes.js`: codes, codebook, recent and pinned codes, code colors and memos, the codebook sync note, context menu and shortcuts.
 - `src/palette.js`, `src/content/palette.css`: the horizontal code picker.
 - `src/content/panel.*`: the codes panel window.
 - `src/prefs.xhtml`: the plugin's section in Zotero's settings.

@@ -60,10 +60,16 @@ panel.qdacodes-palette {
 
 .qp-recent {
 	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	padding: 0 10px 8px;
+}
+
+.qp-chip-line {
+	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 5px;
-	padding: 0 10px 8px;
 }
 
 .qp-recent[hidden] {
@@ -107,6 +113,26 @@ panel.qdacodes-palette {
 
 .qp-chip.qp-some::before {
 	content: "– ";
+}
+
+/* Quick-code slot number (Alt+1…9 here, Ctrl+Shift+1…9 in the reader) */
+.qp-slot {
+	display: inline-block;
+	min-width: 14px;
+	margin-right: 5px;
+	padding: 0 3px;
+	border-radius: 4px;
+	background: var(--qp-open);
+	color: var(--qp-fg);
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 14px;
+	text-align: center;
+}
+
+.qp-chip.qp-all .qp-slot,
+.qp-chip.qp-some .qp-slot {
+	margin-left: 2px;
 }
 
 .qp-body {
@@ -158,6 +184,11 @@ panel.qdacodes-palette {
 .qp-row:hover,
 .qp-row.qp-highlight {
 	background: var(--qp-hover);
+}
+
+/* Keyboard cursor in the columns */
+.qp-col .qp-row.qp-highlight {
+	box-shadow: inset 2px 0 0 var(--qp-accent);
 }
 
 .qp-row.qp-open {

@@ -80,6 +80,8 @@ Object.assign(QDACodes, {
 			query: "",
 			highlight: 0,
 			results: [],
+			cursor: null, // keyboard cursor in the columns: { col, row }
+			colRows: [],
 			h
 		};
 
@@ -108,6 +110,8 @@ Object.assign(QDACodes, {
 		input.addEventListener("input", () => {
 			state.query = input.value;
 			state.highlight = 0;
+			// The column cursor starts over when the search is cleared
+			state.cursor = null;
 			this.renderPaletteBody(state);
 		});
 		input.addEventListener("keydown", event => this.onPaletteKey(event, state));
@@ -139,26 +143,48 @@ Object.assign(QDACodes, {
 		this.renderFooter(state);
 	},
 
+	// The pinned codes (with their slot numbers), then the recent codes that
+	// aren't pinned. With nothing pinned, the first recent codes take the slots.
 	renderRecent(state) {
 		let { h } = state;
 		let box = state.recentBox;
 		box.replaceChildren();
-		let recent = this.recentCodes(state.libraryID);
-		if (!recent.length) {
+		let pinned = this.pinnedCodes(state.libraryID);
+		let pinnedKeys = new Set(pinned.map(c => this.codeKey(c)));
+		let recent = this.recentCodes(state.libraryID).filter(c => !pinnedKeys.has(this.codeKey(c)));
+		if (!pinned.length && !recent.length) {
 			box.hidden = true;
 			return;
 		}
 		box.hidden = false;
-		box.append(h("span", "qp-recent-label", "Recent"));
-		for (let code of recent) {
+		let chip = (code, slot) => {
 			let status = this.codeState(code, state.items);
-			let chip = h("button", "qp-chip qp-" + status);
+			let el = h("button", "qp-chip qp-" + status);
+			if (slot) {
+				el.append(h("span", "qp-slot", String(slot)));
+			}
 			let dot = this.paletteDot(state, code);
-			if (dot) chip.append(dot);
-			chip.append(this.codePathLabel(code));
-			chip.setAttribute("title", status == "all" ? "Click to remove" : "Click to apply");
-			chip.addEventListener("click", () => this.paletteToggle(state, code));
-			box.append(chip);
+			if (dot) el.append(dot);
+			el.append(this.codePathLabel(code));
+			el.setAttribute("title", (status == "all" ? "Click to remove" : "Click to apply")
+				+ (slot ? ` · Alt+${slot} here, ${this.quickShortcutLabel(slot)} in the reader` : ""));
+			el.addEventListener("click", () => this.paletteToggle(state, code));
+			return el;
+		};
+		if (pinned.length) {
+			let line = h("div", "qp-chip-line");
+			line.append(h("span", "qp-recent-label", "★ Pinned"));
+			pinned.forEach((code, index) => line.append(chip(code, index + 1)));
+			box.append(line);
+		}
+		if (recent.length) {
+			let line = h("div", "qp-chip-line");
+			line.append(h("span", "qp-recent-label", "Recent"));
+			recent.forEach((code, index) => {
+				let slot = !pinned.length && index < this.MAX_PINNED ? index + 1 : 0;
+				line.append(chip(code, slot));
+			});
+			box.append(line);
 		}
 	},
 
@@ -242,35 +268,143 @@ Object.assign(QDACodes, {
 		if (!tree.children.size) {
 			columns.append(h("div", "qp-empty", "No codes yet. Type a name above and press Enter to create one."));
 		}
+		// The rows of each column, for keyboard navigation:
+		// { el, code, key, hasChildren, onOpen }
+		state.colRows = [];
 		nodes.forEach((node, depth) => {
 			let col = h("div", "qp-col");
+			let rows = [];
+			let addRow = (entry, row) => {
+				entry.el = row;
+				let rowIndex = rows.length;
+				// A click also moves the keyboard cursor there
+				row.addEventListener("mousedown", () => {
+					state.cursor = { col: depth, row: rowIndex };
+				});
+				rows.push(entry);
+				col.append(row);
+			};
 			if (depth > 0) {
 				col.append(h("div", "qp-col-title", node.name));
 				if (node.code) {
-					col.append(this.makeRow(state, { label: node.name + " (itself)", code: node.code }));
+					addRow({ code: node.code, key: null, hasChildren: false },
+						this.makeRow(state, { label: node.name + " (itself)", code: node.code }));
 					col.append(h("div", "qp-sep"));
 				}
 			}
 			for (let child of this.sortedChildren(node)) {
 				let hasChildren = child.children.size > 0;
-				col.append(this.makeRow(state, {
+				let onOpen = () => {
+					state.openPath = state.openPath.slice(0, depth).concat(child.key);
+					this.renderColumns(state);
+					let cols = state.body.querySelector(".qp-columns");
+					cols.scrollLeft = cols.scrollWidth;
+				};
+				addRow({ code: child.code, key: child.key, hasChildren, onOpen }, this.makeRow(state, {
 					label: child.name,
 					code: child.code,
 					hasChildren,
 					open: state.openPath[depth] == child.key,
 					count: hasChildren ? this.countApplied(child, state.items) : 0,
-					onOpen: () => {
-						state.openPath = state.openPath.slice(0, depth).concat(child.key);
-						this.renderColumns(state);
-						let cols = state.body.querySelector(".qp-columns");
-						cols.scrollLeft = cols.scrollWidth;
-					}
+					onOpen
 				}));
 			}
+			state.colRows.push(rows);
 			columns.append(col);
 		});
 		body.append(columns);
 		columns.scrollLeft = scrollLeft;
+		this.showPaletteCursor(state, false);
+	},
+
+	// Marks the keyboard cursor's row (state.cursor = { col, row }), after
+	// moving it back inside the columns if the codes changed
+	showPaletteCursor(state, scroll = true) {
+		let cursor = state.cursor;
+		let cols = state.colRows || [];
+		if (!cursor || !cols.length) return;
+		cursor.col = Math.min(cursor.col, cols.length - 1);
+		while (cursor.col > 0 && !cols[cursor.col].length) cursor.col--;
+		let rows = cols[cursor.col];
+		if (!rows.length) {
+			state.cursor = null;
+			return;
+		}
+		cursor.row = Math.max(0, Math.min(cursor.row, rows.length - 1));
+		for (let el of state.body.querySelectorAll(".qp-col .qp-highlight")) {
+			el.classList.remove("qp-highlight");
+		}
+		let el = rows[cursor.row].el;
+		el.classList.add("qp-highlight");
+		if (scroll) el.scrollIntoView({ block: "nearest", inline: "nearest" });
+	},
+
+	// Arrow keys, Enter and Space in the columns (search box empty). The focus
+	// stays in the search box, so typing starts a search right away.
+	onColumnKey(event, state) {
+		let key = event.key;
+		let cols = state.colRows || [];
+		if (!cols.length || !cols[0].length) return false;
+		let isMove = ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(key);
+		let isAction = key == "Enter" || (key == " " && state.input.value == "");
+		if (!isMove && !isAction) return false;
+		event.preventDefault();
+		event.stopPropagation();
+		if (!state.cursor) {
+			// The first key only shows the cursor (Enter/Space act on nothing yet)
+			if (isMove) {
+				state.cursor = { col: 0, row: 0 };
+				this.showPaletteCursor(state);
+			}
+			return true;
+		}
+		let { col, row } = state.cursor;
+		let rows = cols[col] || [];
+		let entry = rows[row];
+		if (key == "ArrowDown" || key == "ArrowUp") {
+			let n = rows.length;
+			state.cursor.row = (row + (key == "ArrowDown" ? 1 : n - 1)) % n;
+			this.showPaletteCursor(state);
+		}
+		else if (key == "ArrowRight") {
+			if (entry && entry.hasChildren && entry.onOpen) {
+				entry.onOpen();
+				state.cursor = { col: col + 1, row: 0 };
+				this.showPaletteCursor(state);
+			}
+		}
+		else if (key == "ArrowLeft") {
+			if (col > 0) {
+				let parentKey = state.openPath[col - 1];
+				let parentRow = cols[col - 1].findIndex(r => r.key == parentKey);
+				state.cursor = { col: col - 1, row: Math.max(0, parentRow) };
+				this.showPaletteCursor(state);
+			}
+		}
+		else if (entry) {
+			if (entry.code) {
+				this.paletteToggle(state, entry.code);
+			}
+			else if (entry.hasChildren && entry.onOpen) {
+				entry.onOpen();
+				state.cursor = { col: col + 1, row: 0 };
+				this.showPaletteCursor(state);
+			}
+		}
+		return true;
+	},
+
+	// Alt+1…9: toggles the pinned code in that slot (or, with nothing pinned,
+	// the recent code)
+	onPaletteSlotKey(event, state) {
+		if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+		let match = /^Digit([1-9])$/.exec(event.code || "");
+		if (!match || state.input.value != "") return false;
+		event.preventDefault();
+		event.stopPropagation();
+		let code = this.quickCodes(state.libraryID).codes[parseInt(match[1]) - 1];
+		if (code) this.paletteToggle(state, code);
+		return true;
 	},
 
 	searchResults(state) {
@@ -339,7 +473,7 @@ Object.assign(QDACodes, {
 		let footer = state.footer;
 		footer.replaceChildren();
 		footer.append(h("span", "qp-hint",
-			"Click applies/removes · › opens subcodes · Enter in search applies · Esc closes"));
+			"↑↓ move · → opens subcodes · ← back · Enter/Space applies/removes · Alt+1–9 slots · Esc closes"));
 		let spacer = h("span", "qp-spacer");
 		footer.append(spacer);
 
@@ -374,7 +508,11 @@ Object.assign(QDACodes, {
 			this.renderPaletteBody(state);
 			return;
 		}
-		if (!searching) return;
+		if (this.onPaletteSlotKey(event, state)) return;
+		if (!searching) {
+			this.onColumnKey(event, state);
+			return;
+		}
 		if (event.key == "ArrowDown" || event.key == "ArrowUp") {
 			event.preventDefault();
 			let n = state.results.length;

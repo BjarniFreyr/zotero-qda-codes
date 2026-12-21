@@ -6,6 +6,7 @@ QDACodes = {
 	PREF_PREFIX: "extensions.qdacodes.prefix",
 	PREF_CODEBOOK: "extensions.qdacodes.codebook",
 	PREF_RECENT: "extensions.qdacodes.recent",
+	PREF_PINNED: "extensions.qdacodes.pinned",
 	PREF_REPEAT_KEY: "extensions.qdacodes.repeatKey",
 	PREF_PALETTE_KEY: "extensions.qdacodes.paletteKey",
 	PREF_CODE_META: "extensions.qdacodes.codeMeta",
@@ -16,6 +17,9 @@ QDACodes = {
 	HIERARCHY_SEPARATOR: "/",
 	MAX_RECENT: 8,
 	RECENT_IN_MENU: 5,
+	MAX_PINNED: 9,
+	// Longest annotation text (after normalizing spaces) offered for in-vivo coding
+	IN_VIVO_MAX: 60,
 	PANEL_URL: "chrome://qdacodes/content/panel.xhtml",
 	PANEL_WINDOW_TYPE: "qdacodes:panel",
 	MENU_ID: "qdacodes-tools-open-panel",
@@ -46,6 +50,8 @@ QDACodes = {
 	codebook: new Map(),
 	// libraryID -> most recently applied codes (first one is the latest)
 	recent: new Map(),
+	// libraryID -> pinned codes, in slot order (slot 1 first), for quick coding
+	pinned: new Map(),
 	// libraryID -> Map of codeKey -> { color, memo, updatedAt } (plus `removed`
 	// for deleted codes, so the deletion wins over older copies when syncing)
 	codeMeta: new Map(),
@@ -71,6 +77,7 @@ QDACodes = {
 		this.prefix = this.readPrefix();
 		this.loadCodebook();
 		this.loadRecent();
+		this.loadPinned();
 		this.loadCodeMeta();
 
 		// The prefix can be changed in Edit → Settings → QDA Codes
@@ -250,17 +257,27 @@ QDACodes = {
 		return mod + this.shortcutKey(pref, fallback);
 	},
 
-	// Ctrl+Shift+D: reapply the last code; Ctrl+Shift+E: open the code picker.
+	quickShortcutLabel(slot) {
+		return (Zotero.isMac ? "⌘⇧" : "Ctrl+Shift+") + slot;
+	},
+
+	// Ctrl+Shift+D: reapply the last code; Ctrl+Shift+E: open the code picker;
+	// Ctrl+Shift+1…9: toggle the pinned code in that slot.
 	onKeyDown(event) {
 		let mod = Zotero.isMac ? event.metaKey : event.ctrlKey;
 		if (!mod || !event.shiftKey || event.altKey) return;
 		let code = event.code || "";
 		let action = null;
+		let slot = 0;
 		if (code == "Key" + this.shortcutKey(this.PREF_REPEAT_KEY, this.DEFAULT_REPEAT_KEY)) {
 			action = "repeat";
 		}
 		else if (code == "Key" + this.shortcutKey(this.PREF_PALETTE_KEY, this.DEFAULT_PALETTE_KEY)) {
 			action = "palette";
+		}
+		else if (/^Digit[1-9]$/.test(code)) {
+			action = "quick";
+			slot = parseInt(code.slice(5));
 		}
 		if (!action) return;
 
@@ -277,6 +294,9 @@ QDACodes = {
 		}
 		if (action == "repeat") {
 			this.repeatLastCode(win, libraryID, items);
+		}
+		else if (action == "quick") {
+			this.quickCode(win, libraryID, items, slot);
 		}
 		else {
 			this.openPalette(reader, items, this.readerCenterPos(reader));
@@ -331,6 +351,23 @@ QDACodes = {
 		}
 		await this.toggleCode(missing, last, false);
 		this.toast(win, `Code applied: ${label}`);
+	},
+
+	// Toggles the quick code in `slot` (1–9) on the annotations: removed when
+	// all of them have it, else applied to all
+	async quickCode(win, libraryID, items, slot) {
+		let { codes, pinned } = this.quickCodes(libraryID);
+		let code = codes[slot - 1];
+		if (!code) {
+			this.toast(win, pinned || !codes.length
+				? `No pinned code in slot ${slot}.`
+				: `No pinned code in slot ${slot}, and no recent code to fall back on.`);
+			return;
+		}
+		let remove = this.codeState(code, items) == "all";
+		await this.toggleCode(items, code, remove);
+		let label = this.codePathLabel(code);
+		this.toast(win, (remove ? "Code removed: " : "Code applied: ") + label);
 	},
 
 	toast(win, text) {
@@ -419,6 +456,7 @@ QDACodes = {
 		this.used = new Map();
 		this.loadCodebook();
 		this.loadRecent();
+		this.loadPinned();
 		this.loadCodeMeta();
 		// Merge the sync notes again, for the new prefix's part of them
 		this._syncNoteSeen = new Map();
@@ -563,6 +601,95 @@ QDACodes = {
 		Zotero.Prefs.set(this.PREF_RECENT, JSON.stringify(data), true);
 	},
 
+	// ---------- Pinned codes (quick-code slots 1–9) ----------
+
+	loadPinned() {
+		this.pinned = new Map();
+		try {
+			let json = Zotero.Prefs.get(this.PREF_PINNED, true);
+			let data = json ? JSON.parse(json) : {};
+			for (let [libraryID, codes] of Object.entries(data)) {
+				this.pinned.set(parseInt(libraryID),
+					(codes || []).filter(c => this.isCode(c)).slice(0, this.MAX_PINNED));
+			}
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+	},
+
+	savePinned() {
+		let data = this.storedForOtherPrefixes(this.PREF_PINNED);
+		for (let [id, codes] of this.pinned) {
+			if (codes.length) {
+				data[id] = [...codes, ...(data[id] || [])];
+			}
+		}
+		Zotero.Prefs.set(this.PREF_PINNED, JSON.stringify(data), true);
+	},
+
+	// Pinned codes that still exist (in the codebook or in use), in slot order
+	pinnedCodes(libraryID) {
+		let existing = new Set(this.allCodes(libraryID));
+		return (this.pinned.get(libraryID) || []).filter(c => existing.has(c));
+	},
+
+	// Whether `code` (or a variant of it differing only in case or spacing) is pinned
+	isPinned(libraryID, code) {
+		return this.pinSlot(libraryID, code) > 0;
+	},
+
+	// The slot (1–9) of a pinned code, or 0
+	pinSlot(libraryID, code) {
+		if (!code) return 0;
+		let key = this.codeKey(code);
+		return this.pinnedCodes(libraryID).findIndex(c => this.codeKey(c) == key) + 1;
+	},
+
+	// Pins `code` in the next free slot, or unpins it. Returns true when the
+	// code is pinned afterwards; throws when every slot is taken.
+	togglePin(libraryID, code) {
+		if (!code) return false;
+		let key = this.codeKey(code);
+		// Pins of codes that no longer exist free their slot
+		let list = this.pinnedCodes(libraryID);
+		let pinned;
+		if (list.some(c => this.codeKey(c) == key)) {
+			list = list.filter(c => this.codeKey(c) != key);
+			pinned = false;
+		}
+		else {
+			if (list.length >= this.MAX_PINNED) {
+				throw new Error(`All ${this.MAX_PINNED} quick-code slots are taken. Unpin a code first.`);
+			}
+			list.push(code);
+			pinned = true;
+		}
+		this.pinned.set(libraryID, list);
+		this.savePinned();
+		this.notifyPinsChanged(libraryID);
+		return pinned;
+	},
+
+	// The codes behind the quick-code keys 1–9: the pinned codes or, when
+	// none is pinned, the recent ones. Returns { codes, pinned }.
+	quickCodes(libraryID) {
+		let pinned = this.pinnedCodes(libraryID);
+		if (pinned.length) return { codes: pinned, pinned: true };
+		return { codes: this.recentCodes(libraryID).slice(0, this.MAX_PINNED), pinned: false };
+	},
+
+	notifyPinsChanged(libraryID) {
+		for (let win of Services.wm.getEnumerator(this.PANEL_WINDOW_TYPE)) {
+			try {
+				win.QDAPanel?.onPinsChanged(libraryID);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		}
+	},
+
 	// The tag name of `code` with its path replaced by `path`, keeping the
 	// library's spacing after the prefix ("cod: a/b" -> "cod: c/d")
 	codeWithPath(code, path) {
@@ -667,6 +794,13 @@ QDACodes = {
 				this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
 				this.saveRecent();
 			}
+			// Pinned codes keep their slot; a merge leaves one pin for the target
+			let pinned = this.pinned.get(libraryID);
+			if (pinned && pinned.length) {
+				this.pinned.set(libraryID, [...new Set(pinned.map(c => map.get(c) || c))]);
+				this.savePinned();
+				this.notifyPinsChanged(libraryID);
+			}
 			this.moveCodeMeta(libraryID, renames);
 			this.scheduleSyncNote(libraryID);
 		}
@@ -755,6 +889,12 @@ QDACodes = {
 			if (recent) {
 				this.recent.set(libraryID, recent.filter(c => !deleted.has(c)));
 				this.saveRecent();
+			}
+			let pinned = this.pinned.get(libraryID);
+			if (pinned && pinned.some(c => deleted.has(c))) {
+				this.pinned.set(libraryID, pinned.filter(c => !deleted.has(c)));
+				this.savePinned();
+				this.notifyPinsChanged(libraryID);
 			}
 			// Their memos and colors go too (unless another variant of the code,
 			// differing only in case or spacing, is left)
@@ -919,11 +1059,28 @@ QDACodes = {
 		// Screen position of the click, to open the picker at the same spot
 		let screenPos = this.toScreenPos(reader, Number(params.x) || 0, Number(params.y) || 0);
 
-		// Recent codes: one click applies/removes
-		let recentItems = this.recentCodes(libraryID).slice(0, this.RECENT_IN_MENU)
+		// Pinned codes (★, with their quick-code shortcut), then the recent codes
+		// that aren't pinned: one click applies/removes
+		let pinned = this.pinnedCodes(libraryID);
+		let pinnedItems = pinned.map((code, index) => {
+			let label = `★ ${this.codePathLabel(code)}   ${this.quickShortcutLabel(index + 1)}`;
+			return this.codeMenuItem(label, code, items);
+		});
+		let pinnedKeys = new Set(pinned.map(c => this.codeKey(c)));
+		// With many pins, fewer recent codes, so the menu stays short
+		let recentCount = Math.max(2, this.RECENT_IN_MENU - pinned.length);
+		let recentItems = this.recentCodes(libraryID)
+			.filter(code => !pinnedKeys.has(this.codeKey(code)))
+			.slice(0, recentCount)
 			.map(code => this.codeMenuItem(this.codePathLabel(code), code, items));
-		if (recentItems.length) {
-			append(...recentItems);
+		if (pinnedItems.length || recentItems.length) {
+			append(...pinnedItems, ...recentItems);
+		}
+
+		// In-vivo coding: the annotation's own (short) text becomes the code
+		let inVivo = items.length == 1 ? this.inVivoCode(libraryID, items[0]) : null;
+		if (inVivo) {
+			append(this.codeMenuItem(`Code in-vivo: “${inVivo.text}”`, inVivo.code, items));
 		}
 
 		// The reader's menu is vertical and has no submenus; the full tree lives
@@ -940,6 +1097,19 @@ QDACodes = {
 				onCommand: () => this.runInChrome(() => this.openPanel({ attachmentID: readerItem.id }))
 			}
 		);
+	},
+
+	// The in-vivo code for an annotation: its highlighted text, with spaces
+	// normalized and "/" turned into "-" so it stays a single-level code.
+	// Reuses an existing code with the same name. Returns { text, code } or
+	// null when the text is empty or too long.
+	inVivoCode(libraryID, item) {
+		let text = String(item.annotationText || "").replace(/\s+/g, " ").trim();
+		if (!text || text.length > this.IN_VIVO_MAX) return null;
+		text = text.split(this.HIERARCHY_SEPARATOR).join("-");
+		let code = this.makeCode(libraryID, text);
+		if (!code || !this.isCode(code)) return null;
+		return { text, code };
 	},
 
 	// Builds the code tree ("cod:theme/subtheme" becomes "theme" > "subtheme").
@@ -1217,6 +1387,31 @@ QDACodes = {
 		this.scheduleSyncNote(libraryID);
 		this.notifyCodeMetaChanged(libraryID);
 		return { ...next };
+	},
+
+	// Sets the same color on several codes in one step (one save, one sync
+	// note update, one panel refresh). Returns how many codes changed.
+	setCodesColor(libraryID, codes, color) {
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) {
+			throw new Error("This library is read-only.");
+		}
+		color = this.normalizeColor(color);
+		let meta = this.libraryMeta(libraryID);
+		let keys = [...new Set(codes.map(c => this.metaKey(c)).filter(Boolean))];
+		let changed = 0;
+		for (let key of keys) {
+			let current = this.getCodeMeta(libraryID, key);
+			if (current.color == color) continue;
+			meta.set(key, { color, memo: current.memo, updatedAt: this.metaTime(meta.get(key)) });
+			changed++;
+		}
+		if (changed) {
+			this.saveCodeMeta();
+			this.scheduleSyncNote(libraryID);
+			this.notifyCodeMetaChanged(libraryID);
+		}
+		return changed;
 	},
 
 	// Marks the metadata of deleted codes as removed. The record stays (empty),
