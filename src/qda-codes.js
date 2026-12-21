@@ -540,31 +540,52 @@ QDACodes = {
 			// transactions don't nest (an inner one waits for the outer one to
 			// end, then times out), so the tags are replaced item by item.
 			await Zotero.DB.executeTransaction(async () => {
-				let oldTagIDs = [];
+				// Find the items of every rename before changing any of them, so
+				// chained renames (moving "a/b" to "a" while "a/b/b" becomes
+				// "a/b") can't rename the same item twice.
+				let plans = [];
 				for (let [oldCode, newCode] of renames) {
 					let tagID = Zotero.Tags.getID(oldCode);
 					if (!tagID) continue;
-					oldTagIDs.push(tagID);
 					let itemIDs = await Zotero.Tags.getTagItems(libraryID, tagID);
-					if (!itemIDs.length) continue;
-					let items = await Zotero.Items.getAsync(itemIDs);
+					plans.push({ oldCode, newCode, tagID, itemIDs: Array.from(itemIDs) });
+				}
+				let oldTagIDs = plans.map(plan => plan.tagID);
+				let plansByItem = new Map();
+				for (let plan of plans) {
+					for (let itemID of plan.itemIDs) {
+						if (!plansByItem.has(itemID)) plansByItem.set(itemID, []);
+						plansByItem.get(itemID).push(plan);
+					}
+				}
+				if (plansByItem.size) {
+					let items = await Zotero.Items.getAsync([...plansByItem.keys()]);
 					await Zotero.Items.loadDataTypes(items, ["tags"]);
 					for (let item of items) {
 						if (!item.isEditable()) {
 							skipped.add(item.id);
 							continue;
 						}
-						if (item.hasTag(newCode)) {
-							item.removeTag(oldCode);
+						let itemPlans = plansByItem.get(item.id);
+						// Keep each tag's type (manual or automatic), as replaceTag() does
+						let types = new Map(item.getTags().map(t => [t.tag, t.type || 0]));
+						// Every old code goes first, then the new ones are added: a code
+						// that is both renamed and the target of another rename stays
+						for (let plan of itemPlans) {
+							item.removeTag(plan.oldCode);
 						}
-						else {
-							item.replaceTag(oldCode, newCode);
+						for (let plan of itemPlans) {
+							if (!item.hasTag(plan.newCode)) {
+								item.addTag(plan.newCode, types.get(plan.oldCode) || 0);
+							}
 						}
 						await item.save();
 					}
 				}
 				// Old tags that no item uses anymore
-				await Zotero.Tags.purge(oldTagIDs);
+				if (oldTagIDs.length) {
+					await Zotero.Tags.purge(oldTagIDs);
+				}
 			});
 
 			if (colors.length) {
@@ -585,6 +606,93 @@ QDACodes = {
 			let recent = this.recent.get(libraryID);
 			if (recent) {
 				this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
+				this.saveRecent();
+			}
+		}
+		finally {
+			// One refresh for the whole batch, instead of one per notification
+			this._batchDepth--;
+			this.pendingLibraries.delete(libraryID);
+			try {
+				await this.refreshLibrary(libraryID);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+			if (!this._batchDepth && this.pendingLibraries.size) {
+				this.scheduleRefresh();
+			}
+		}
+		return skipped.size;
+	},
+
+	// Deletes codes: removes their tags from every item of the library, and
+	// forgets them in the codebook and recent codes. Every item is changed in
+	// a single transaction. Returns the number of items left unchanged because
+	// they aren't editable.
+	async deleteCodes(libraryID, codes) {
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) {
+			throw new Error("This library is read-only.");
+		}
+		codes = [...new Set(codes)];
+		let skipped = new Set();
+		this._batchDepth++;
+		try {
+			let tagIDs = [];
+			await Zotero.DB.executeTransaction(async () => {
+				let codesByItem = new Map();
+				for (let code of codes) {
+					let tagID = Zotero.Tags.getID(code);
+					if (!tagID) continue;
+					tagIDs.push(tagID);
+					for (let itemID of await Zotero.Tags.getTagItems(libraryID, tagID)) {
+						if (!codesByItem.has(itemID)) codesByItem.set(itemID, []);
+						codesByItem.get(itemID).push(code);
+					}
+				}
+				if (codesByItem.size) {
+					let items = await Zotero.Items.getAsync([...codesByItem.keys()]);
+					await Zotero.Items.loadDataTypes(items, ["tags"]);
+					for (let item of items) {
+						if (!item.isEditable()) {
+							skipped.add(item.id);
+							continue;
+						}
+						for (let code of codesByItem.get(item.id)) {
+							item.removeTag(code);
+						}
+						await item.save();
+					}
+				}
+				// Tags that no item uses anymore
+				if (tagIDs.length) {
+					await Zotero.Tags.purge(tagIDs);
+				}
+			});
+
+			// Tag colors set in Zotero's tag selector go too, unless some item
+			// still has the tag
+			if (!skipped.size) {
+				let colored = codes.filter(code => Zotero.Tags.getColor(libraryID, code));
+				if (colored.length) {
+					await Zotero.DB.executeTransaction(async () => {
+						for (let code of colored) {
+							await Zotero.Tags.setColor(libraryID, code);
+						}
+					});
+				}
+			}
+
+			let deleted = new Set(codes);
+			let book = this.codebook.get(libraryID);
+			if (book) {
+				this.codebook.set(libraryID, new Set([...book].filter(c => !deleted.has(c))));
+				this.saveCodebook();
+			}
+			let recent = this.recent.get(libraryID);
+			if (recent) {
+				this.recent.set(libraryID, recent.filter(c => !deleted.has(c)));
 				this.saveRecent();
 			}
 		}

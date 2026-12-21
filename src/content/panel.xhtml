@@ -33,6 +33,7 @@
 					<html:div class="section-header">
 						<html:span class="section-title">Codes</html:span>
 						<html:span class="section-info"></html:span>
+						<html:button id="codes-new" class="link-button" title="Create a new code in the codebook (use / for subcodes, e.g. theme/subtheme)">New</html:button>
 						<html:button id="codes-expand" class="link-button" title="Open every branch of the code tree">Expand</html:button>
 						<html:button id="codes-collapse" class="link-button" title="Close every branch of the code tree">Collapse</html:button>
 					</html:div>
@@ -47,7 +48,12 @@
 				<html:div id="segments-header">
 					<html:div id="segments-title-row">
 						<html:h2 id="segments-title">Pick a code on the left</html:h2>
+						<html:button id="query-clear" class="link-button" hidden="hidden" title="Clear the picked and excluded codes">Clear</html:button>
 						<html:div id="segments-actions">
+							<html:span id="match-mode" class="toggle-group" title="How several picked codes combine">
+								<html:button id="match-or" data-mode="or" class="active" title="Segments with any of the picked codes">Any (OR)</html:button>
+								<html:button id="match-and" data-mode="and" title="Only segments with all of the picked codes">All (AND)</html:button>
+							</html:span>
 							<html:label><html:input id="include-children" type="checkbox" checked="checked"/> Include subcodes</html:label>
 							<html:button id="copy-button" disabled="disabled">Copy segments</html:button>
 							<html:button id="note-button" disabled="disabled">Create note from segments</html:button>
@@ -57,6 +63,25 @@
 						<html:input id="segment-search" type="search"
 							placeholder="Search segments…   words · &quot;exact phrase&quot; · -exclude · OR"
 							title="Searches the text, comment, codes, document and page of the listed segments, ignoring case and accents.&#10;Several words: segments with all of them. &quot;exact phrase&quot;: those words together.&#10;-word: leave out segments with it. a OR b: segments with either.&#10;Ctrl+F focuses this box; Esc clears it."/>
+						<menulist id="type-filter" tooltiptext="Show only one type of annotation">
+							<menupopup>
+								<menuitem label="All types" value="all"/>
+								<menuitem label="Highlight" value="highlight"/>
+								<menuitem label="Underline" value="underline"/>
+								<menuitem label="Note" value="note"/>
+								<menuitem label="Image" value="image"/>
+							</menupopup>
+						</menulist>
+						<html:span id="color-filter" hidden="hidden"></html:span>
+						<html:span class="field-label">Sort</html:span>
+						<menulist id="segment-sort" tooltiptext="Order of the segments">
+							<menupopup>
+								<menuitem label="Document &amp; page" value="doc"/>
+								<menuitem label="Newest first" value="newest"/>
+								<menuitem label="Oldest first" value="oldest"/>
+								<menuitem label="Highlight color" value="color"/>
+							</menupopup>
+						</menulist>
 						<html:span id="search-info"></html:span>
 					</html:div>
 					<html:div id="status-row">

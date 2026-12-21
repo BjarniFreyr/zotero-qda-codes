@@ -9,6 +9,8 @@
 	--border: light-dark(#d9d9de, #3a3a3e);
 	--accent: light-dark(#2867c5, #6ea2f0);
 	--chip-bg: light-dark(#eef1f6, #2e3440);
+	--danger: light-dark(#c62828, #f28b82);
+	--bg-excluded: light-dark(#fdecea, #3b2426);
 	font: menu;
 	font-size: 13px;
 	background: var(--bg);
@@ -252,6 +254,36 @@ window {
 	color: var(--fg);
 }
 
+/* Codes left out of the query (NOT) */
+.node-row.excluded {
+	background: var(--bg-excluded);
+}
+
+.node-row.excluded .node-name {
+	color: var(--danger);
+	text-decoration: line-through;
+}
+
+.exclude-mark {
+	flex: none;
+	color: var(--danger);
+	font-weight: 700;
+}
+
+/* "Uncoded annotations" entry at the top of the tree */
+.uncoded-row {
+	margin-bottom: 2px;
+	border-bottom: 1px solid var(--border);
+}
+
+.uncoded-row .node-name {
+	font-style: italic;
+}
+
+.uncoded-row .twisty {
+	font-size: 11px;
+}
+
 #segments-pane {
 	flex: 1;
 	display: flex;
@@ -291,11 +323,97 @@ window {
 	color: var(--fg-muted);
 }
 
+#query-clear {
+	flex: none;
+	font-size: 12px;
+}
+
+/* OR / AND toggle */
+.toggle-group {
+	display: inline-flex;
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	overflow: hidden;
+}
+
+.toggle-group button {
+	border: none;
+	background: none;
+	margin: 0;
+	padding: 2px 8px;
+	font: inherit;
+	font-size: 12px;
+	color: var(--fg-muted);
+	cursor: pointer;
+}
+
+.toggle-group button + button {
+	border-left: 1px solid var(--border);
+}
+
+.toggle-group button.active {
+	background: var(--bg-selected);
+	color: var(--accent);
+	font-weight: 600;
+}
+
+/* With fewer than two picked codes the toggle has no effect */
+.toggle-group.dim {
+	opacity: 0.55;
+}
+
 #search-row {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
-	gap: 10px;
+	gap: 6px 10px;
 	margin-top: 8px;
+}
+
+#search-row menulist {
+	margin: 0;
+}
+
+#search-row .field-label {
+	color: var(--fg-muted);
+	margin-right: -6px;
+}
+
+#color-filter {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+}
+
+#color-filter[hidden] {
+	display: none;
+}
+
+.color-swatch {
+	width: 14px;
+	height: 14px;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 50%;
+	cursor: pointer;
+}
+
+.color-swatch.active {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+#color-filter.filtering .color-swatch:not(.active) {
+	opacity: 0.35;
+}
+
+.color-dot {
+	flex: none;
+	align-self: center;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
 }
 
 #segment-search {
@@ -401,6 +519,24 @@ mark.hit {
 
 .segment-meta .spacer {
 	flex: 1;
+}
+
+.segment-doc {
+	min-width: 0;
+	max-width: 65%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.segment-date {
+	flex: none;
+}
+
+.flat-list {
+	margin-top: 6px;
 }
 
 .segment-text {

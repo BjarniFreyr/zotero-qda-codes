@@ -146,6 +146,14 @@ var QDAPanel = {
 	pathsByKey: new Map(), // lower-case path -> node.path
 	codeToPath: new Map(), // code (tag name) -> node.path
 	selectedPaths: new Set(), // codes picked in the tree (Ctrl+click adds more)
+	excludedPaths: new Set(), // codes left out of the query (Alt+click), never also picked
+	matchMode: "or", // how several picked codes combine: "or" (any) | "and" (all)
+	uncodedMode: false, // listing annotations without any code instead of a code query
+	uncodedSegments: null, // annotations of the library without a code, loaded on demand
+	uncodedScope: null, // the uncoded ones within the current scope
+	sortMode: "doc", // "doc" | "newest" | "oldest" | "color"
+	typeFilter: "all", // annotation type to show, or "all"
+	colorFilter: null, // annotation color to show, or null for any
 	listedSegments: [], // segments shown on the right, in display order
 	selectedSegmentIDs: new Set(), // segments picked on the right
 	anchorSegmentID: null, // start of a Shift+click range
@@ -205,6 +213,9 @@ var QDAPanel = {
 				this.libraryID = libraryID;
 				this.scope = "library";
 				this.selectedPaths = new Set();
+				this.excludedPaths = new Set();
+				this.uncodedMode = false;
+				this.colorFilter = null;
 				this.selectedSegmentIDs = new Set();
 				this.activeDocs = new Set();
 				this.fillScopeMenu();
@@ -225,6 +236,7 @@ var QDAPanel = {
 			this.renderTree();
 		});
 		this.$("hide-empty").addEventListener("change", () => this.renderTree());
+		this.$("codes-new").addEventListener("click", () => this.createCode());
 		this.$("codes-expand").addEventListener("click", () => this.expandAll());
 		this.$("codes-collapse").addEventListener("click", () => this.collapseAll());
 		this.$("code-tree").addEventListener("keydown", (event) => {
@@ -268,6 +280,25 @@ var QDAPanel = {
 			}
 		});
 		this.$("include-children").addEventListener("change", () => this.renderSegments());
+		for (let button of document.querySelectorAll("#match-mode button")) {
+			button.addEventListener("click", () => {
+				this.matchMode = button.dataset.mode == "and" ? "and" : "or";
+				this.renderSegments();
+			});
+		}
+		this.$("query-clear").addEventListener("click", () => this.clearQuery());
+		let sort = this.$("segment-sort");
+		sort.value = this.sortMode;
+		sort.addEventListener("command", () => {
+			this.sortMode = sort.value || "doc";
+			this.renderSegments();
+		});
+		let typeFilter = this.$("type-filter");
+		typeFilter.value = this.typeFilter;
+		typeFilter.addEventListener("command", () => {
+			this.typeFilter = typeFilter.value || "all";
+			this.renderSegments();
+		});
 		this.$("copy-button").addEventListener("click", () => this.copySegments());
 		this.$("note-button").addEventListener("click", () => this.createNote());
 		this.$("segments").addEventListener("keydown", (event) => {
@@ -453,41 +484,82 @@ var QDAPanel = {
 		let segments = [];
 		this.docs = new Map();
 		for (let [annID, codes] of codesByAnnotation) {
-			let item = Zotero.Items.get(annID);
-			if (!item || !item.isAnnotation()) continue;
-			let attachment = item.parentItem;
-			if (!attachment || attachment.deleted) continue;
-			let top = attachment.parentItem || attachment;
-			if (top.deleted) continue;
-
-			if (!this.docs.has(top.id)) {
-				this.docs.set(top.id, { title: this.docTitle(attachment) });
-			}
-			segments.push({
-				id: item.id,
-				key: item.key,
-				item,
-				attachmentID: attachment.id,
-				topID: top.id,
-				type: item.annotationType,
-				text: item.annotationText || "",
-				comment: item.annotationComment || "",
-				page: item.annotationPageLabel || "",
-				color: item.annotationColor || "#ffd400",
-				sortIndex: item.annotationSortIndex || "",
-				codes: codes.sort(this.collator.compare)
-			});
+			let segment = this.makeSegment(Zotero.Items.get(annID), codes);
+			if (segment) segments.push(segment);
 		}
 		this.allSegments = segments;
 	},
 
-	segmentsInScope() {
+	// The segment for an annotation item, or null when it (or its document) is
+	// in the trash. Registers the annotation's document in this.docs.
+	makeSegment(item, codes) {
+		if (!item || !item.isAnnotation()) return null;
+		let attachment = item.parentItem;
+		if (!attachment || attachment.deleted) return null;
+		let top = attachment.parentItem || attachment;
+		if (top.deleted) return null;
+
+		if (!this.docs.has(top.id)) {
+			this.docs.set(top.id, { title: this.docTitle(attachment) });
+		}
+		return {
+			id: item.id,
+			key: item.key,
+			item,
+			attachmentID: attachment.id,
+			topID: top.id,
+			type: item.annotationType,
+			text: item.annotationText || "",
+			comment: item.annotationComment || "",
+			page: item.annotationPageLabel || "",
+			color: (item.annotationColor || "#ffd400").toLowerCase(),
+			sortIndex: item.annotationSortIndex || "",
+			dateAdded: item.dateAdded || "",
+			codes: codes.sort(this.collator.compare)
+		};
+	},
+
+	// Annotations of the library without any code, for the "Uncoded
+	// annotations" view. Only loaded while that view is shown.
+	async loadUncoded() {
+		let library = Zotero.Libraries.get(this.libraryID);
+		await library.waitForDataLoad("item");
+		let prefix = this.qda.prefix.toLowerCase();
+		let sql = "SELECT IA.itemID AS annID FROM itemAnnotations IA "
+			+ "JOIN items I ON I.itemID = IA.itemID "
+			+ "WHERE I.libraryID = ? "
+			+ "AND IA.itemID NOT IN (SELECT itemID FROM deletedItems) "
+			+ "AND NOT EXISTS (SELECT 1 FROM itemTags IT JOIN tags T ON T.tagID = IT.tagID "
+			+ "WHERE IT.itemID = IA.itemID AND length(T.name) > ? AND substr(LOWER(T.name), 1, ?) = ?)";
+		let ids = await Zotero.DB.columnQueryAsync(sql,
+			[this.libraryID, prefix.length, prefix.length, prefix]);
+		let segments = [];
+		for (let id of ids || []) {
+			let item = Zotero.Items.get(id);
+			// Other people's annotations in group libraries can't be coded
+			if (!item || (library.editable && !item.isEditable())) continue;
+			// The SQL compares the prefix in ASCII lower case only
+			if (item.getTags().some(t => this.qda.isCode(t.tag))) continue;
+			let segment = this.makeSegment(item, []);
+			if (segment) segments.push(segment);
+		}
+		this.uncodedSegments = segments;
+		this.uncodedScope = this.segmentsInScope(segments);
+	},
+
+	// Uncoded annotations within the scope and the active documents
+	uncodedInView() {
+		let list = this.uncodedScope || [];
+		return this.activeDocs.size ? list.filter(s => this.activeDocs.has(s.topID)) : list;
+	},
+
+	segmentsInScope(list = this.allSegments) {
 		if (this.scope == "library") {
-			return this.allSegments;
+			return list;
 		}
 		if (this.scope.startsWith("doc:")) {
 			let attachmentID = parseInt(this.scope.slice(4));
-			return this.allSegments.filter(s => s.attachmentID == attachmentID);
+			return list.filter(s => s.attachmentID == attachmentID);
 		}
 		if (this.scope.startsWith("collection:")) {
 			let collection = Zotero.Collections.get(parseInt(this.scope.slice(11)));
@@ -498,9 +570,9 @@ var QDAPanel = {
 				for (let sub of c.getChildCollections()) add(sub);
 			};
 			add(collection);
-			return this.allSegments.filter(s => ids.has(s.topID) || ids.has(s.attachmentID));
+			return list.filter(s => ids.has(s.topID) || ids.has(s.attachmentID));
 		}
-		return this.allSegments;
+		return list;
 	},
 
 	// Code tree with counts: direct = segments with the code itself,
@@ -562,6 +634,18 @@ var QDAPanel = {
 			return;
 		}
 		this.segmentsByID = new Map(this.allSegments.map(s => [s.id, s]));
+		// Uncoded annotations are only loaded while their view is shown
+		this.uncodedSegments = null;
+		this.uncodedScope = null;
+		if (this.uncodedMode) {
+			try {
+				await this.loadUncoded();
+			}
+			catch (e) {
+				Zotero.logError(e);
+				this.setStatus("Error loading uncoded annotations: " + e);
+			}
+		}
 		// Keep the picked codes, the picked segments and the scroll position, so
 		// coding from the panel doesn't make the list jump.
 		this.applyScope({ keepScroll: true });
@@ -570,6 +654,8 @@ var QDAPanel = {
 
 	applyScope({ keepScroll = false } = {}) {
 		this.scopeSegments = this.segmentsInScope();
+		this.uncodedScope = this.uncodedSegments ? this.segmentsInScope(this.uncodedSegments) : null;
+		this.$("codes-new").disabled = !Zotero.Libraries.get(this.libraryID).editable;
 		let scopeDocs = new Set(this.scopeSegments.map(s => s.topID));
 		for (let topID of [...this.activeDocs]) {
 			if (!scopeDocs.has(topID)) this.activeDocs.delete(topID);
@@ -591,6 +677,9 @@ var QDAPanel = {
 		this.selectedPaths = new Set([...this.selectedPaths]
 			.map(path => this.canonicalPath(path))
 			.filter(Boolean));
+		this.excludedPaths = new Set([...this.excludedPaths]
+			.map(path => this.canonicalPath(path))
+			.filter(path => path && !this.selectedPaths.has(path)));
 		this.expanded = new Set([...this.expanded].map(path => this.canonicalPath(path) || path));
 		this.renderDocs();
 		this.renderTree();
@@ -737,6 +826,7 @@ var QDAPanel = {
 		let container = this.$("code-tree");
 		let scrollTop = container.scrollTop;
 		container.replaceChildren();
+		container.append(this.uncodedRow());
 		if (!this.tree || !this.tree.sorted.length) {
 			container.append(h("div", { className: "empty-state", text: "No codes found." }));
 			return;
@@ -745,8 +835,10 @@ var QDAPanel = {
 			if (!this.nodeVisible(node)) return;
 			let hasChildren = node.sorted.length > 0;
 			let open = hasChildren && (this.expanded.has(node.path) || !!this.filterText);
+			let excluded = this.excludedPaths.has(node.path);
 			let classes = ["node-row"];
 			if (this.selectedPaths.has(node.path)) classes.push("selected");
+			if (excluded) classes.push("excluded");
 			if (!node.total.size) classes.push("empty");
 			if (!node.code) classes.push("virtual");
 
@@ -764,15 +856,21 @@ var QDAPanel = {
 				: `${node.total.size} segment(s) in subcodes`;
 			let row = h("div", {
 					className: classes.join(" "),
-					title: tooltip + "\nCtrl+click adds this code to the selection",
+					title: tooltip + (excluded ? "\nExcluded: its segments are left out of the list" : "")
+						+ "\nClick: show segments · Ctrl+click: add · Alt+click: exclude",
 					"data-path": node.path,
 					style: `padding-left: ${node.depth * 16 + 4}px`
 				},
 				twisty,
+				excluded ? h("span", { className: "exclude-mark", text: "−" }) : null,
 				h("span", { className: "node-name", text: node.name }),
 				h("span", { className: "node-count", text: String(node.total.size) })
 			);
 			row.addEventListener("click", (event) => {
+				if (event.altKey) {
+					this.toggleExclude(node.path);
+					return;
+				}
 				this.selectNode(node.path, { toggle: event.ctrlKey || event.metaKey || event.shiftKey });
 			});
 			row.addEventListener("contextmenu", (event) => {
@@ -794,15 +892,55 @@ var QDAPanel = {
 		container.scrollTop = scrollTop;
 	},
 
-	// Plain click picks only this code; with `toggle` (Ctrl+click) the code is
-	// added to or removed from the picked codes, and their segments are summed.
+	// The "Uncoded annotations" entry at the top of the code tree
+	uncodedRow() {
+		let count = this.uncodedScope ? this.uncodedInView().length : null;
+		let row = h("div", {
+				className: "node-row uncoded-row" + (this.uncodedMode ? " selected" : ""),
+				title: "Annotations in the current scope and active documents that have no code yet.\n"
+					+ "Click to list them, then select them and right-click to code them."
+			},
+			h("span", { className: "twisty", text: "∅" }),
+			h("span", { className: "node-name", text: "Uncoded annotations" }),
+			count === null ? null : h("span", { className: "node-count", text: String(count) })
+		);
+		row.addEventListener("click", () => this.showUncoded());
+		return row;
+	},
+
+	async showUncoded() {
+		this.uncodedMode = true;
+		this.selectedPaths = new Set();
+		this.excludedPaths = new Set();
+		this.renderTree();
+		this.renderSegments();
+		if (this.uncodedSegments) return;
+		try {
+			await this.loadUncoded();
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error loading uncoded annotations: " + e);
+			return;
+		}
+		if (!this.uncodedMode) return;
+		this.renderTree();
+		this.renderSegments();
+	},
+
+	// Plain click picks only this code (and clears the exclusions); with
+	// `toggle` (Ctrl+click) the code is added to or removed from the picked
+	// codes, which combine with OR or AND.
 	selectNode(path, { reveal = false, toggle = false } = {}) {
+		this.uncodedMode = false;
 		if (toggle) {
 			if (this.selectedPaths.has(path)) this.selectedPaths.delete(path);
 			else this.selectedPaths.add(path);
+			this.excludedPaths.delete(path);
 		}
 		else {
 			this.selectedPaths = new Set([path]);
+			this.excludedPaths = new Set();
 		}
 		if (reveal) {
 			let parts = path.split("/");
@@ -817,6 +955,28 @@ var QDAPanel = {
 				.find(el => el.dataset.path == path);
 			row?.scrollIntoView({ block: "nearest" });
 		}
+	},
+
+	// Alt+click: leave this code's segments out of the list (NOT), or stop it
+	toggleExclude(path) {
+		this.uncodedMode = false;
+		if (this.excludedPaths.has(path)) {
+			this.excludedPaths.delete(path);
+		}
+		else {
+			this.excludedPaths.add(path);
+			this.selectedPaths.delete(path);
+		}
+		this.renderTree();
+		this.renderSegments();
+	},
+
+	clearQuery() {
+		this.uncodedMode = false;
+		this.selectedPaths = new Set();
+		this.excludedPaths = new Set();
+		this.renderTree();
+		this.renderSegments();
 	},
 
 	expandAll() {
@@ -843,10 +1003,23 @@ var QDAPanel = {
 			menuitem.addEventListener("command", onCommand);
 			popup.appendChild(menuitem);
 		};
+		let separator = () => popup.appendChild(document.createXULElement("menuseparator"));
 		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		let disabled = editable ? {} : { disabled: "true" };
+		// Prompts open after the menu has closed
+		add("New subcode…", () => setTimeout(() => this.createCode(node.path), 0), disabled);
 		add("Rename code…", () => setTimeout(() => this.renameNode(node), 0),
-			Object.assign({ acceltext: "F2" }, editable ? {} : { disabled: "true" }));
-		popup.appendChild(document.createXULElement("menuseparator"));
+			Object.assign({ acceltext: "F2" }, disabled));
+		add("Merge into…", () => setTimeout(() => this.mergeNode(node), 0), disabled);
+		add("Delete code…", () => setTimeout(() => this.deleteNode(node), 0), disabled);
+		separator();
+		if (this.excludedPaths.has(node.path)) {
+			add("Stop excluding", () => this.toggleExclude(node.path), { acceltext: "Alt+click" });
+		}
+		else {
+			add("Exclude from query", () => this.toggleExclude(node.path), { acceltext: "Alt+click" });
+		}
+		separator();
 		if (node.sorted.length) {
 			add("Expand subcodes", () => {
 				for (let [path, n] of this.nodesByPath) {
@@ -862,47 +1035,75 @@ var QDAPanel = {
 		popup.openPopupAtScreen(screenX, screenY, true);
 	},
 
-	// Renames a code (and its subcodes, which move along with it) on every
-	// annotation of the library. A "/" in the new name changes the level.
-	async renameNode(node) {
+	// The node and every node below it
+	subtreeNodes(node) {
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		return [...this.nodesByPath.values()]
+			.filter(n => n.path == node.path || n.path.startsWith(node.path + separator));
+	},
+
+	// A path typed by the user: without the prefix, "›" read as "/", and no
+	// empty levels. Returns "" when nothing is left.
+	normalizePath(text) {
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let path = String(text || "").trim();
+		let prefix = this.qda.prefix;
+		if (path.toLowerCase().startsWith(prefix.toLowerCase())) {
+			path = path.slice(prefix.length);
+		}
+		return path.replace(/\s*›\s*/g, separator)
+			.split(separator).map(p => p.trim()).filter(Boolean).join(separator);
+	},
+
+	// Creates a code in the codebook (under `parentPath` for a subcode), then
+	// picks it in the tree.
+	async createCode(parentPath = "") {
 		if (!Zotero.Libraries.get(this.libraryID).editable) return;
 		let separator = this.qda.HIERARCHY_SEPARATOR;
-		let inSubtree = path => path == node.path || path.startsWith(node.path + separator);
-		// Every code in the branch, with its variants in other case or spacing
-		let codes = [...this.nodesByPath.values()]
-			.filter(n => inSubtree(n.path))
-			.flatMap(n => n.codes);
-		if (!codes.length) return;
-		let codeSet = new Set(codes);
-		let annotations = this.allSegments.filter(s => s.codes.some(c => codeSet.has(c))).length;
-
-		let subcodes = [...this.nodesByPath.values()]
-			.filter(n => n.code && n != node && inSubtree(n.path)).length;
-		let message = `New name for “${this.nodeLabel(node)}”.\n\n`
-			+ `Use “${separator}” for levels (for example “theme${separator}subtheme”).`
-			+ (subcodes ? ` Its ${subcodes} subcode(s) move along with it.` : "")
-			+ `\nThe code is renamed on ${annotations} annotation(s) in the whole library.`;
-		let input = { value: node.path };
-		let ok = Services.prompt.prompt(window, "Rename code", message, input, null, { value: false });
+		let title = parentPath ? "New subcode" : "New code";
+		let message = (parentPath
+				? `New subcode under “${parentPath.split("/").join(" › ")}”.\n\n`
+				: "Name of the new code.\n\n")
+			+ `Use “${separator}” for levels (for example “theme${separator}subtheme”). `
+			+ "The code is added to the codebook, ready to apply to annotations.";
+		let input = { value: parentPath ? parentPath + separator : "" };
+		let ok = Services.prompt.prompt(window, title, message, input, null, { value: false });
 		if (!ok) return;
-		let newPath = input.value.trim();
-		let prefix = this.qda.prefix;
-		if (newPath.toLowerCase().startsWith(prefix.toLowerCase())) {
-			newPath = newPath.slice(prefix.length);
+		let code = this.qda.makeCode(this.libraryID, this.normalizePath(input.value));
+		if (!code) return;
+		let existed = this.qda.allCodes(this.libraryID).includes(code);
+		if (!existed) {
+			this.qda.rememberCodes(this.libraryID, [code]);
 		}
-		newPath = newPath.split(separator).map(p => p.trim()).filter(Boolean).join(separator);
-		if (!newPath || newPath == node.path) return;
-		if (newPath.toLowerCase().startsWith(node.path.toLowerCase() + separator)) {
-			Services.prompt.alert(window, "Rename code", "A code can't be moved inside itself.");
-			return;
+		// A new code has no segments yet
+		let hideEmpty = this.$("hide-empty");
+		let unhid = !existed && hideEmpty.checked;
+		if (unhid) hideEmpty.checked = false;
+		this.applyActiveDocs({ keepScroll: true });
+		let path = this.pathForCode(code);
+		if (path) {
+			this.selectNode(path, { reveal: true });
 		}
+		let label = this.qda.codePathLabel(code);
+		this.setStatus(existed
+			? `The code “${label}” already exists.`
+			: `Code “${label}” created.` + (unhid ? " Codes without segments are shown again." : ""));
+	},
 
+	// Moves `node` and its subtree to `newPath` on every annotation of the
+	// library (a rename; when codes already exist there, a merge). Returns the
+	// list of [oldCode, newCode] renames and the existing codes merged into.
+	planMove(node, newPath) {
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		// Every code in the branch, with its variants in other case or spacing
+		let codes = this.subtreeNodes(node).flatMap(n => n.codes);
+		let codeSet = new Set(codes);
 		// Existing codes, to merge into them (whatever their case or spacing)
 		let existing = new Map();
 		for (let code of this.qda.allCodes(this.libraryID)) {
 			if (!codeSet.has(code)) existing.set(this.qda.codeKey(code), code);
 		}
-		// The levels below the renamed code, taken from each code's own parts
+		// The levels below the moved code, taken from each code's own parts
 		// (not by slicing its tag name, which may differ in case or spacing)
 		let levels = node.depth + 1;
 		let targets = new Map(); // codeKey -> new code, so variants end up as one
@@ -923,6 +1124,71 @@ var QDAPanel = {
 			targets.set(key, target);
 			if (target != code) renames.push([code, target]);
 		}
+		return { renames, merges };
+	},
+
+	// Runs the renames of planMove(), keeping the moved branch picked, excluded
+	// and open. Returns the number of items left unchanged, or null on error.
+	async executeMove(node, newPath, renames, errorLabel) {
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let skipped = 0;
+		try {
+			skipped = await this.qda.renameCodes(this.libraryID, renames);
+		}
+		catch (e) {
+			Zotero.logError(e);
+			await this.reload({ quiet: true });
+			this.setStatus(errorLabel + e);
+			return null;
+		}
+		// Tree paths join node names, so slicing them by levels is safe
+		let levels = node.depth + 1;
+		let inSubtree = path => path == node.path || path.startsWith(node.path + separator);
+		let movePath = path => (inSubtree(path)
+			? [newPath, ...path.split(separator).slice(levels)].join(separator)
+			: path);
+		this.selectedPaths = new Set([...this.selectedPaths].map(movePath));
+		this.excludedPaths = new Set([...this.excludedPaths].map(movePath));
+		this.expanded = new Set([...this.expanded].map(movePath));
+		let parts = newPath.split(separator);
+		for (let i = 1; i < parts.length; i++) {
+			this.expanded.add(parts.slice(0, i).join(separator));
+		}
+		await this.reload({ quiet: true });
+		return skipped;
+	},
+
+	// Annotations of the whole library with any of `codes`
+	annotationCount(codes) {
+		let codeSet = new Set(codes);
+		return this.allSegments.filter(s => s.codes.some(c => codeSet.has(c))).length;
+	},
+
+	// Renames a code (and its subcodes, which move along with it) on every
+	// annotation of the library. A "/" in the new name changes the level.
+	async renameNode(node) {
+		if (!Zotero.Libraries.get(this.libraryID).editable) return;
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let nodes = this.subtreeNodes(node);
+		let codes = nodes.flatMap(n => n.codes);
+		if (!codes.length) return;
+		let annotations = this.annotationCount(codes);
+		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let message = `New name for “${this.nodeLabel(node)}”.\n\n`
+			+ `Use “${separator}” for levels (for example “theme${separator}subtheme”).`
+			+ (subcodes ? ` Its ${subcodes} subcode(s) move along with it.` : "")
+			+ `\nThe code is renamed on ${annotations} annotation(s) in the whole library.`;
+		let input = { value: node.path };
+		let ok = Services.prompt.prompt(window, "Rename code", message, input, null, { value: false });
+		if (!ok) return;
+		let newPath = this.normalizePath(input.value);
+		if (!newPath || newPath == node.path) return;
+		if (newPath.toLowerCase().startsWith(node.path.toLowerCase() + separator)) {
+			Services.prompt.alert(window, "Rename code", "A code can't be moved inside itself.");
+			return;
+		}
+
+		let { renames, merges } = this.planMove(node, newPath);
 		if (!renames.length) return;
 		if (merges.length) {
 			let list = merges.map(c => "• " + this.qda.codePathLabel(c)).join("\n");
@@ -932,31 +1198,111 @@ var QDAPanel = {
 		}
 
 		this.setStatus("Renaming…");
+		let skipped = await this.executeMove(node, newPath, renames, "Error renaming the code: ");
+		if (skipped === null) return;
+		this.setStatus(`Code “${this.nodeLabel(node)}” renamed to “${newPath.split(separator).join(" › ")}”`
+			+ ` (${annotations} annotation(s)).`
+			+ (skipped ? ` ${skipped} item(s) you can't edit kept the old name.` : ""));
+	},
+
+	// Merges a code into another existing code: its annotations get the target
+	// code instead, and its subcodes move under the target.
+	async mergeNode(node) {
+		if (!Zotero.Libraries.get(this.libraryID).editable) return;
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let nodes = this.subtreeNodes(node);
+		let codes = nodes.flatMap(n => n.codes);
+		if (!codes.length) return;
+		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let label = this.nodeLabel(node);
+		let message = `Merge “${label}” into which existing code?\n\n`
+			+ `Type the target code's full path (for example “theme${separator}subtheme”). `
+			+ `Annotations coded with “${label}” get the target code instead`
+			+ (subcodes ? `, and its ${subcodes} subcode(s) move under the target.` : ".");
+		let input = { value: "" };
+		let ok = Services.prompt.prompt(window, "Merge code", message, input, null, { value: false });
+		if (!ok) return;
+		let typed = this.normalizePath(input.value);
+		if (!typed) return;
+		let key = typed.toLowerCase();
+		let targetCode = this.qda.allCodes(this.libraryID).find(c => this.qda.codeKey(c) == key);
+		let target = targetCode && this.pathForCode(targetCode);
+		if (!target) {
+			Services.prompt.alert(window, "Merge code",
+				`There is no code “${typed.split(separator).join(" › ")}” in the codebook.`);
+			return;
+		}
+		let lower = target.toLowerCase();
+		let source = node.path.toLowerCase();
+		if (lower == source || lower.startsWith(source + separator)) {
+			Services.prompt.alert(window, "Merge code",
+				"A code can't be merged into itself or into one of its subcodes.");
+			return;
+		}
+
+		let { renames } = this.planMove(node, target);
+		if (!renames.length) return;
+		let annotations = this.annotationCount(codes);
+		let targetLabel = target.split(separator).join(" › ");
+		let confirmed = Services.prompt.confirm(window, "Merge code",
+			`Merge “${label}” into “${targetLabel}”?\n\n`
+			+ `${annotations} annotation(s) in the whole library will be coded with “${targetLabel}”`
+			+ (subcodes ? `, and the ${subcodes} subcode(s) of “${label}” will move under it` : "")
+			+ `. “${label}” will no longer exist.\n\nThis can't be undone.`);
+		if (!confirmed) return;
+
+		this.setStatus("Merging…");
+		let skipped = await this.executeMove(node, target, renames, "Error merging the code: ");
+		if (skipped === null) return;
+		let path = this.canonicalPath(target);
+		if (path) this.selectNode(path, { reveal: true });
+		this.setStatus(`Code “${label}” merged into “${targetLabel}” (${annotations} annotation(s)).`
+			+ (skipped ? ` ${skipped} item(s) you can't edit kept the old code.` : ""));
+	},
+
+	// Deletes a code and its subcodes from every annotation of the library and
+	// from the codebook. The annotations themselves stay.
+	async deleteNode(node) {
+		if (!Zotero.Libraries.get(this.libraryID).editable) return;
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let nodes = this.subtreeNodes(node);
+		let codes = nodes.flatMap(n => n.codes);
+		if (!codes.length) return;
+		let annotations = this.annotationCount(codes);
+		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let label = this.nodeLabel(node);
+		let message = `Delete the code “${label}”?`
+			+ (subcodes ? `\n\nIts ${subcodes} subcode(s) will also be deleted.` : "")
+			+ `\n\n${subcodes ? "These codes" : "The code"} will be removed from ${annotations} annotation(s)`
+			+ " in the whole library and from the codebook. The annotations themselves are kept."
+			+ "\n\nThis can't be undone.";
+		let prompt = Services.prompt;
+		let flags = prompt.BUTTON_POS_0 * prompt.BUTTON_TITLE_IS_STRING
+			+ prompt.BUTTON_POS_1 * prompt.BUTTON_TITLE_CANCEL
+			+ prompt.BUTTON_POS_1_DEFAULT;
+		let button = prompt.confirmEx(window, "Delete code", message, flags, "Delete", null, null, null, {});
+		if (button != 0) return;
+
+		this.setStatus("Deleting…");
 		let skipped = 0;
 		try {
-			skipped = await this.qda.renameCodes(this.libraryID, renames);
+			skipped = await this.qda.deleteCodes(this.libraryID, codes);
 		}
 		catch (e) {
 			Zotero.logError(e);
 			await this.reload({ quiet: true });
-			this.setStatus("Error renaming the code: " + e);
+			this.setStatus("Error deleting the code: " + e);
 			return;
 		}
-		// Keep the renamed branch picked and open (tree paths join node names,
-		// so slicing them by levels is safe)
-		let movePath = path => (inSubtree(path)
-			? [newPath, ...path.split(separator).slice(levels)].join(separator)
-			: path);
-		this.selectedPaths = new Set([...this.selectedPaths].map(movePath));
-		this.expanded = new Set([...this.expanded].map(movePath));
-		let parts = newPath.split(separator);
-		for (let i = 1; i < parts.length; i++) {
-			this.expanded.add(parts.slice(0, i).join(separator));
-		}
+		let inSubtree = path => path == node.path || path.startsWith(node.path + separator);
+		let keep = paths => new Set([...paths].filter(path => !inSubtree(path)));
+		this.selectedPaths = keep(this.selectedPaths);
+		this.excludedPaths = keep(this.excludedPaths);
+		this.expanded = keep(this.expanded);
 		await this.reload({ quiet: true });
-		this.setStatus(`Code “${this.nodeLabel(node)}” renamed to “${newPath.split(separator).join(" › ")}”`
-			+ ` (${annotations} annotation(s)).`
-			+ (skipped ? ` ${skipped} item(s) you can't edit kept the old name.` : ""));
+		this.setStatus(`Code “${label}”` + (subcodes ? ` and its ${subcodes} subcode(s)` : "")
+			+ ` deleted (${annotations} annotation(s)).`
+			+ (skipped ? ` ${skipped} item(s) you can't edit kept the code.` : ""));
 	},
 
 	pathForCode(code) {
@@ -969,7 +1315,15 @@ var QDAPanel = {
 	},
 
 	selectedNodes() {
-		return [...this.selectedPaths]
+		return this.nodesForPaths(this.selectedPaths);
+	},
+
+	excludedNodes() {
+		return this.nodesForPaths(this.excludedPaths);
+	},
+
+	nodesForPaths(paths) {
+		return [...paths]
 			.map(path => this.nodesByPath.get(path))
 			.filter(Boolean)
 			.sort((a, b) => this.collator.compare(a.path, b.path));
@@ -983,27 +1337,143 @@ var QDAPanel = {
 		return nodes.map(node => this.nodeLabel(node)).join(separator);
 	},
 
+	// The code query in words: "A + B" (OR), "A AND B", then "NOT C" for each
+	// excluded code. Empty without a query.
+	queryLabel(separator = " + ") {
+		if (this.uncodedMode) return "Uncoded annotations";
+		let nodes = this.selectedNodes();
+		let excluded = this.excludedNodes();
+		let label = nodes.length
+			? this.codesLabel(nodes, this.matchMode == "and" ? " AND " : separator)
+			: excluded.length ? "All coded segments" : "";
+		for (let node of excluded) {
+			label += " NOT " + this.nodeLabel(node);
+		}
+		return label;
+	},
+
+	hasCodeQuery() {
+		return this.uncodedMode || this.selectedPaths.size > 0 || this.excludedPaths.size > 0;
+	},
+
 	// ---------- Segments ----------
 
-	// Segments of all picked codes, each listed once
+	// Segments of the code query: those of the picked codes, combined with OR
+	// (any of them) or AND (all of them), minus those of the excluded codes.
+	// With only excluded codes, every coded segment shown minus theirs.
 	selectedSegments() {
-		let includeChildren = this.$("include-children").checked;
-		let ids = new Set();
-		for (let node of this.selectedNodes()) {
-			for (let id of (includeChildren ? node.total : node.direct)) ids.add(id);
+		let key = this.$("include-children").checked ? "total" : "direct";
+		let nodes = this.selectedNodes();
+		let excluded = this.excludedNodes();
+		let ids;
+		if (nodes.length) {
+			if (this.matchMode == "and") {
+				ids = new Set(nodes[0][key]);
+				for (let node of nodes.slice(1)) {
+					for (let id of [...ids]) {
+						if (!node[key].has(id)) ids.delete(id);
+					}
+				}
+			}
+			else {
+				ids = new Set();
+				for (let node of nodes) {
+					for (let id of node[key]) ids.add(id);
+				}
+			}
 		}
-		let segments = [...ids].map(id => this.segmentsByID.get(id)).filter(Boolean);
-		return this.sortSegments(segments);
+		else if (excluded.length) {
+			ids = new Set(this.segments.map(s => s.id));
+		}
+		else {
+			ids = new Set();
+		}
+		for (let node of excluded) {
+			for (let id of node[key]) ids.delete(id);
+		}
+		return [...ids].map(id => this.segmentsByID.get(id)).filter(Boolean);
+	},
+
+	// Zotero's annotation colors, in the order of its color picker
+	COLORS: [
+		["#ffd400", "Yellow"], ["#ff6666", "Red"], ["#5fb236", "Green"], ["#2ea8e5", "Blue"],
+		["#a28ae5", "Purple"], ["#e56eee", "Magenta"], ["#f19837", "Orange"], ["#aaaaaa", "Gray"]
+	],
+
+	colorRank(color) {
+		let index = this.COLORS.findIndex(([value]) => value == color);
+		return index == -1 ? this.COLORS.length : index;
+	},
+
+	colorName(color) {
+		let entry = this.COLORS.find(([value]) => value == color);
+		return entry ? entry[1] : color;
+	},
+
+	compareColors(a, b) {
+		return this.colorRank(a) - this.colorRank(b) || (a < b ? -1 : a > b ? 1 : 0);
 	},
 
 	sortSegments(segments) {
-		return segments.sort((a, b) => {
+		let byDocument = (a, b) => {
 			if (a.topID != b.topID) {
 				return this.collator.compare(this.docs.get(a.topID).title, this.docs.get(b.topID).title);
 			}
 			if (a.attachmentID != b.attachmentID) return a.attachmentID - b.attachmentID;
 			return a.sortIndex < b.sortIndex ? -1 : a.sortIndex > b.sortIndex ? 1 : 0;
-		});
+		};
+		// dateAdded is an SQL date ("YYYY-MM-DD hh:mm:ss"), so it sorts as text
+		let byDate = (a, b) => (a.dateAdded < b.dateAdded ? -1 : a.dateAdded > b.dateAdded ? 1 : 0);
+		switch (this.sortMode) {
+			case "newest":
+				return segments.sort((a, b) => byDate(b, a) || byDocument(a, b));
+			case "oldest":
+				return segments.sort((a, b) => byDate(a, b) || byDocument(a, b));
+			case "color":
+				return segments.sort((a, b) => this.compareColors(a.color, b.color) || byDocument(a, b));
+			default:
+				return segments.sort(byDocument);
+		}
+	},
+
+	// Type and color filters
+	matchesFilters(segment) {
+		if (this.typeFilter != "all" && segment.type != this.typeFilter) return false;
+		if (this.colorFilter && segment.color != this.colorFilter) return false;
+		return true;
+	},
+
+	filtersActive() {
+		return this.typeFilter != "all" || !!this.colorFilter;
+	},
+
+	// One button per color among `segments`: click shows only that color,
+	// another click shows them all again
+	renderColorFilter(segments) {
+		let container = this.$("color-filter");
+		container.replaceChildren();
+		let colors = [...new Set(segments.map(s => s.color))];
+		if (this.colorFilter && !colors.includes(this.colorFilter)) {
+			colors.push(this.colorFilter);
+		}
+		colors.sort((a, b) => this.compareColors(a, b));
+		container.hidden = colors.length < 2 && !this.colorFilter;
+		container.classList.toggle("filtering", !!this.colorFilter);
+		for (let color of colors) {
+			let active = color == this.colorFilter;
+			let swatch = h("button", {
+				className: "color-swatch" + (active ? " active" : ""),
+				style: `background-color: ${color}`,
+				title: active
+					? `Showing only ${this.colorName(color)} annotations. Click to show all colors`
+					: `Show only ${this.colorName(color)} annotations`
+			});
+			swatch.addEventListener("click", () => {
+				this.colorFilter = active ? null : color;
+				this.renderSegments();
+			});
+			container.append(swatch);
+		}
 	},
 
 	searchText(segment) {
@@ -1030,13 +1500,24 @@ var QDAPanel = {
 	// Name of what is listed, for the title, the copied text and the note
 	listName(separator = " + ") {
 		let nodes = this.selectedNodes();
+		let hasQuery = this.hasCodeQuery();
 		let parts = [];
-		if (nodes.length) {
-			parts.push((nodes.length == 1 ? "Code: " : "Codes: ") + this.codesLabel(nodes, separator));
+		if (this.uncodedMode || !nodes.length) {
+			if (hasQuery) parts.push(this.queryLabel(separator));
+		}
+		else {
+			let single = nodes.length == 1 && !this.excludedPaths.size;
+			parts.push((single ? "Code: " : "Codes: ") + this.queryLabel(separator));
 		}
 		let query = this.$("segment-search").value.trim();
 		if (this.search) {
-			parts.push(nodes.length ? `search “${query}”` : `Search: “${query}”`);
+			parts.push(hasQuery ? `search “${query}”` : `Search: “${query}”`);
+		}
+		if (this.typeFilter != "all") {
+			parts.push(`${this.typeFilter} annotations`);
+		}
+		if (this.colorFilter) {
+			parts.push(`${this.colorName(this.colorFilter).toLowerCase()} only`);
 		}
 		if (this.activeDocs.size) {
 			parts.push(`${this.activeDocs.size} active document(s)`);
@@ -1050,33 +1531,62 @@ var QDAPanel = {
 		return picked.length ? picked : this.listedSegments;
 	},
 
+	// The OR/AND toggle and the Clear button
+	updateQueryUI() {
+		let picked = this.selectedPaths.size;
+		for (let button of document.querySelectorAll("#match-mode button")) {
+			button.classList.toggle("active", button.dataset.mode == this.matchMode);
+		}
+		let toggle = this.$("match-mode");
+		toggle.classList.toggle("dim", picked < 2);
+		toggle.title = picked < 2
+			? "How several picked codes combine (Ctrl+click a code to pick more)"
+			: this.matchMode == "and"
+			? "Listing segments with all of the picked codes"
+			: "Listing segments with any of the picked codes";
+		this.$("query-clear").hidden = !this.hasCodeQuery();
+	},
+
 	renderSegments({ keepScroll = false } = {}) {
 		let container = this.$("segments");
 		let scrollTop = container.scrollTop;
 		container.replaceChildren();
 		let nodes = this.selectedNodes();
+		let excluded = this.excludedNodes();
+		let hasQuery = this.hasCodeQuery();
 		let title = this.$("segments-title");
 		let searchInfo = this.$("search-info");
 		this.listedSegments = [];
 		searchInfo.textContent = "";
+		this.updateQueryUI();
 
-		if (!nodes.length && !this.search) {
-			title.textContent = "Pick a code on the left";
+		let clearList = (titleText, emptyText) => {
+			title.textContent = titleText;
+			title.title = "";
 			this.selectedSegmentIDs = new Set();
 			this.updateSelectionUI();
-			container.append(h("div", {
-				className: "empty-state",
-				text: "Click a code to see the segments coded with it (Ctrl+click adds more codes), "
-					+ "or type in the search box to search every coded segment."
-			}));
+			this.renderColorFilter([]);
+			container.append(h("div", { className: "empty-state", text: emptyText }));
+		};
+		if (!hasQuery && !this.search && this.typeFilter == "all") {
+			clearList("Pick a code on the left",
+				"Click a code to see the segments coded with it (Ctrl+click adds more codes, "
+				+ "Alt+click excludes one), or type in the search box to search every coded segment.");
+			return;
+		}
+		if (this.uncodedMode && !this.uncodedScope) {
+			clearList("Uncoded annotations", "Loading uncoded annotations…");
 			return;
 		}
 
-		// Without a picked code, the search goes through every segment shown
-		let base = nodes.length ? this.selectedSegments() : this.sortSegments([...this.segments]);
-		let segments = base.filter(s => this.matchesSearch(s));
+		// Without a code query, the search goes through every segment shown
+		let base = this.uncodedMode ? this.uncodedInView()
+			: hasQuery ? this.selectedSegments()
+			: this.segments;
+		this.renderColorFilter(base);
+		let segments = this.sortSegments(base.filter(s => this.matchesFilters(s) && this.matchesSearch(s)));
 		this.listedSegments = segments;
-		if (this.search) {
+		if (this.search || this.filtersActive()) {
 			searchInfo.textContent = `${segments.length} of ${base.length} segment(s) match`;
 		}
 		let listedIDs = new Set(segments.map(s => s.id));
@@ -1085,56 +1595,104 @@ var QDAPanel = {
 		}
 
 		let docCount = new Set(segments.map(s => s.topID)).size;
-		title.textContent = (nodes.length ? this.codesLabel(nodes) : "All coded segments")
+		title.textContent = (hasQuery ? this.queryLabel() : "All coded segments")
 			+ ` — ${segments.length} segment(s) in ${docCount} document(s)`
 			+ (this.activeDocs.size ? " · active documents only" : "");
 		title.title = title.textContent;
 		this.updateSelectionUI();
 
 		if (!segments.length) {
-			let node = nodes[0];
 			let scopeName = this.activeDocs.size ? "the active documents" : "the current scope";
-			container.append(h("div", {
-				className: "empty-state",
-				text: this.search && base.length
-					? "No segments match the search."
-					: nodes.length == 1 && (node.direct.size || node.total.size)
-					? "No segments with this exact code. Check “Include subcodes” to see those of its subcodes."
-					: nodes.length == 1
-						? `No segments with this code in ${scopeName}.`
-						: `No segments with these codes in ${scopeName}.`
-			}));
+			let includeChildren = this.$("include-children").checked;
+			let text;
+			if (base.length) {
+				text = "No segments match the search or the filters.";
+			}
+			else if (this.uncodedMode) {
+				text = `No uncoded annotations in ${scopeName}: every annotation has a code.`;
+			}
+			else if (!nodes.length) {
+				text = `No segments left in ${scopeName} once the excluded codes are left out.`;
+			}
+			else if (nodes.length > 1 && this.matchMode == "and") {
+				text = `No segment in ${scopeName} has all of these codes`
+					+ (excluded.length ? " without the excluded ones." : ".");
+			}
+			else if (excluded.length) {
+				text = `No segments left in ${scopeName} once the excluded codes are left out.`;
+			}
+			else if (nodes.length == 1 && !includeChildren && nodes[0].total.size) {
+				text = "No segments with this exact code. Check “Include subcodes” to see those of its subcodes.";
+			}
+			else {
+				text = nodes.length == 1
+					? `No segments with this code in ${scopeName}.`
+					: `No segments with these codes in ${scopeName}.`;
+			}
+			container.append(h("div", { className: "empty-state", text }));
 			return;
 		}
 
-		let countByDoc = new Map();
-		for (let segment of segments) {
-			countByDoc.set(segment.topID, (countByDoc.get(segment.topID) || 0) + 1);
-		}
-		let group = null;
-		let lastTopID = null;
-		for (let segment of segments) {
-			if (segment.topID != lastTopID) {
-				lastTopID = segment.topID;
-				let count = countByDoc.get(segment.topID);
-				group = h("div", { className: "doc-group" },
-					h("div", { className: "doc-header" },
-						h("span", { className: "doc-title", text: this.docs.get(segment.topID).title }),
-						h("span", { className: "doc-count", text: `${count} segment(s)` })
-					)
-				);
-				container.append(group);
+		if (this.sortMode == "doc" || this.sortMode == "color") {
+			// Grouped by document, or by color (whose cards then name their document)
+			let byColor = this.sortMode == "color";
+			let groupKey = s => (byColor ? s.color : s.topID);
+			let counts = new Map();
+			for (let segment of segments) {
+				let key = groupKey(segment);
+				counts.set(key, (counts.get(key) || 0) + 1);
 			}
-			group.append(this.segmentCard(segment, nodes));
+			let group = null;
+			let lastKey = null;
+			for (let segment of segments) {
+				let key = groupKey(segment);
+				if (key !== lastKey) {
+					lastKey = key;
+					let header = byColor
+						? h("div", { className: "doc-header" },
+							h("span", { className: "color-dot", style: `background-color: ${segment.color}` }),
+							h("span", { className: "doc-title", text: this.colorName(segment.color) }),
+							h("span", { className: "doc-count", text: `${counts.get(key)} segment(s)` }))
+						: h("div", { className: "doc-header" },
+							h("span", { className: "doc-title", text: this.docs.get(segment.topID).title }),
+							h("span", { className: "doc-count", text: `${counts.get(key)} segment(s)` }));
+					group = h("div", { className: "doc-group" }, header);
+					container.append(group);
+				}
+				group.append(this.segmentCard(segment, nodes, { showDoc: byColor }));
+			}
+		}
+		else {
+			// By date: one flat list, each card naming its document
+			let list = h("div", { className: "flat-list" });
+			for (let segment of segments) {
+				list.append(this.segmentCard(segment, nodes, { showDoc: true, showDate: true }));
+			}
+			container.append(list);
 		}
 		container.scrollTop = keepScroll ? scrollTop : 0;
 	},
 
-	segmentCard(segment, nodes) {
+	// `showDoc`: name the document on the card (when the list isn't grouped by
+	// document); `showDate`: show when the annotation was added
+	segmentCard(segment, nodes, { showDoc = false, showDate = false } = {}) {
 		let typeLabel = { highlight: "", underline: "underline", note: "note", text: "text", image: "image", ink: "ink" }[segment.type] || "";
+		let date = "";
+		if (showDate && segment.dateAdded) {
+			try {
+				date = Zotero.Date.sqlToDate(segment.dateAdded, true).toLocaleString();
+			}
+			catch (e) {
+				date = segment.dateAdded;
+			}
+		}
+		let docTitle = showDoc ? this.docs.get(segment.topID).title : "";
 		let meta = h("div", { className: "segment-meta" },
+			docTitle ? h("span", { className: "segment-doc", text: docTitle, title: docTitle }) : null,
 			segment.page ? h("span", { text: "p. " + segment.page }) : null,
-			typeLabel ? h("span", { text: typeLabel }) : null
+			typeLabel ? h("span", { text: typeLabel }) : null,
+			date ? h("span", { className: "spacer" }) : null,
+			date ? h("span", { className: "segment-date", text: date, title: "Date added" }) : null
 		);
 
 		let terms = this.search && this.search.terms;
