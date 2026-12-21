@@ -45,6 +45,11 @@
 				</html:div>
 			</html:section>
 			<html:section id="segments-pane">
+				<html:div id="view-tabs" role="tablist">
+					<html:button class="view-tab active" data-view="segments" role="tab" title="The coded segments of the picked codes">Segments</html:button>
+					<html:button class="view-tab" data-view="doc-matrix" role="tab" title="How many segments each code has in each document (code matrix)">Code × Document</html:button>
+					<html:button class="view-tab" data-view="cooccurrence" role="tab" title="How many segments each pair of codes shares (code relations)">Co-occurrence</html:button>
+				</html:div>
 				<html:div id="segments-header">
 					<html:div id="segments-title-row">
 						<html:h2 id="segments-title">Pick a code on the left</html:h2>
@@ -58,6 +63,22 @@
 							<html:button id="copy-button" disabled="disabled">Copy segments</html:button>
 							<html:button id="note-button" disabled="disabled">Create note from segments</html:button>
 						</html:div>
+					</html:div>
+					<html:div id="matrix-toolbar" hidden="hidden">
+						<html:span id="matrix-columns" class="toggle-group" title="What the columns are">
+							<html:button data-columns="doc" class="active" title="One column per document">By document</html:button>
+							<html:button data-columns="collection" title="One column per collection (with its subcollections)">By collection</html:button>
+						</html:span>
+						<html:span id="cooc-axis" class="toggle-group" hidden="hidden" title="Which codes the matrix compares">
+							<html:button data-axis="all" class="active" title="Every code with segments shown in the code tree">All active codes</html:button>
+							<html:button data-axis="selected" title="Only the codes picked in the tree">Selected codes only</html:button>
+						</html:span>
+						<html:span id="matrix-display" class="toggle-group" title="How the counts are drawn">
+							<html:button data-display="heatmap" class="active" title="Numbers on a background that darkens with the count">Heatmap</html:button>
+							<html:button data-display="bubbles" title="Circles sized by the count (hover for the number)">Bubbles</html:button>
+						</html:span>
+						<html:span id="matrix-info"></html:span>
+						<html:button id="matrix-copy" title="Copy the matrix as tab-separated values, to paste into a spreadsheet or R">Copy table (TSV)</html:button>
 					</html:div>
 					<html:div id="code-memo-bar" hidden="hidden"></html:div>
 					<html:div id="search-row">
@@ -91,6 +112,7 @@
 					</html:div>
 				</html:div>
 				<html:div id="segments" tabindex="0"></html:div>
+				<html:div id="matrix" tabindex="0" hidden="hidden"></html:div>
 			</html:section>
 		</html:main>
 		<html:div id="meta-editor" class="modal-backdrop" hidden="hidden">

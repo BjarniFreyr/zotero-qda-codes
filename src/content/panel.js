@@ -161,6 +161,11 @@ var QDAPanel = {
 	filterText: "",
 	commentEdit: null, // inline comment editor: { id, draft, saving }
 	metaEdit: null, // code memo & color editor: { code, color }
+	viewMode: "segments", // right pane: "segments" | "doc-matrix" | "cooccurrence"
+	matrixDisplay: "heatmap", // "heatmap" | "bubbles"
+	matrixColumns: "doc", // Code × Document columns: "doc" | "collection"
+	coocAxis: "all", // co-occurrence axes: "all" (active codes) | "selected" (picked codes)
+	matrixModel: null, // the matrix on screen, for clicks on its cells
 	notifierID: null,
 	reloadTimer: null,
 	collator: new Intl.Collator(undefined, { sensitivity: "base", numeric: true }),
@@ -277,6 +282,7 @@ var QDAPanel = {
 		window.addEventListener("keydown", (event) => {
 			if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() == "f") {
 				event.preventDefault();
+				if (this.viewMode != "segments") this.setViewMode("segments");
 				search.focus();
 				search.select();
 			}
@@ -301,6 +307,33 @@ var QDAPanel = {
 			this.typeFilter = typeFilter.value || "all";
 			this.renderSegments();
 		});
+		// View tabs and the matrix toolbar
+		for (let tab of document.querySelectorAll("#view-tabs .view-tab")) {
+			tab.addEventListener("click", () => this.setViewMode(tab.dataset.view));
+		}
+		for (let button of document.querySelectorAll("#matrix-columns button")) {
+			button.addEventListener("click", () => {
+				this.matrixColumns = button.dataset.columns == "collection" ? "collection" : "doc";
+				this.renderMatrix({ resetScroll: true });
+			});
+		}
+		for (let button of document.querySelectorAll("#cooc-axis button")) {
+			button.addEventListener("click", () => {
+				this.coocAxis = button.dataset.axis == "selected" ? "selected" : "all";
+				this.renderMatrix({ resetScroll: true });
+			});
+		}
+		for (let button of document.querySelectorAll("#matrix-display button")) {
+			button.addEventListener("click", () => {
+				this.matrixDisplay = button.dataset.display == "bubbles" ? "bubbles" : "heatmap";
+				this.renderMatrix();
+			});
+		}
+		this.$("matrix-copy").addEventListener("click", () => this.copyMatrix());
+		let matrix = this.$("matrix");
+		matrix.addEventListener("click", (event) => this.onMatrixClick(event));
+		matrix.addEventListener("mouseover", (event) => this.highlightMatrixColumn(event.target.closest("td, th")));
+		matrix.addEventListener("mouseleave", () => this.highlightMatrixColumn(null));
 		this.$("copy-button").addEventListener("click", () => this.copySegments());
 		this.$("note-button").addEventListener("click", () => this.createNote());
 		this.$("segments").addEventListener("keydown", (event) => {
@@ -583,15 +616,21 @@ var QDAPanel = {
 		if (this.scope.startsWith("collection:")) {
 			let collection = Zotero.Collections.get(parseInt(this.scope.slice(11)));
 			if (!collection) return [];
-			let ids = new Set();
-			let add = (c) => {
-				for (let id of c.getChildItems(true)) ids.add(id);
-				for (let sub of c.getChildCollections()) add(sub);
-			};
-			add(collection);
+			let ids = this.collectionItemIDs(collection);
 			return list.filter(s => ids.has(s.topID) || ids.has(s.attachmentID));
 		}
 		return list;
+	},
+
+	// IDs of the items in a collection and its subcollections
+	collectionItemIDs(collection) {
+		let ids = new Set();
+		let add = (c) => {
+			for (let id of c.getChildItems(true)) ids.add(id);
+			for (let sub of c.getChildCollections()) add(sub);
+		};
+		add(collection);
+		return ids;
 	},
 
 	// Code tree with counts: direct = segments with the code itself,
@@ -841,7 +880,39 @@ var QDAPanel = {
 		return node.sorted.some(child => this.nodeVisible(child));
 	},
 
+	// Whether a branch shows its subcodes (filtering opens every branch)
+	nodeOpen(node) {
+		return node.sorted.length > 0 && (this.expanded.has(node.path) || !!this.filterText);
+	},
+
+	// The nodes shown in the code tree, in tree order (the matrices' rows)
+	visibleNodes() {
+		let list = [];
+		let walk = (node) => {
+			if (!this.nodeVisible(node)) return;
+			list.push(node);
+			if (this.nodeOpen(node)) {
+				for (let child of node.sorted) walk(child);
+			}
+		};
+		for (let node of (this.tree ? this.tree.sorted : [])) walk(node);
+		return list;
+	},
+
+	// Every node of the tree in tree order, open or not
+	allNodesInOrder() {
+		let list = [];
+		let walk = (node) => {
+			list.push(node);
+			for (let child of node.sorted) walk(child);
+		};
+		for (let node of (this.tree ? this.tree.sorted : [])) walk(node);
+		return list;
+	},
+
 	renderTree() {
+		// The matrices follow the tree's filter, hidden codes and open branches
+		if (this.viewMode != "segments") this.renderMatrixSoon();
 		let container = this.$("code-tree");
 		let scrollTop = container.scrollTop;
 		container.replaceChildren();
@@ -850,10 +921,9 @@ var QDAPanel = {
 			container.append(h("div", { className: "empty-state", text: "No codes found." }));
 			return;
 		}
-		let render = (node) => {
-			if (!this.nodeVisible(node)) return;
+		for (let node of this.visibleNodes()) {
 			let hasChildren = node.sorted.length > 0;
-			let open = hasChildren && (this.expanded.has(node.path) || !!this.filterText);
+			let open = this.nodeOpen(node);
 			let excluded = this.excludedPaths.has(node.path);
 			let classes = ["node-row"];
 			if (this.selectedPaths.has(node.path)) classes.push("selected");
@@ -916,11 +986,7 @@ var QDAPanel = {
 				this.renderTree();
 			});
 			container.append(row);
-			if (open) {
-				for (let child of node.sorted) render(child);
-			}
-		};
-		for (let node of this.tree.sorted) render(node);
+		}
 		container.scrollTop = scrollTop;
 	},
 
@@ -1735,6 +1801,11 @@ var QDAPanel = {
 	},
 
 	renderSegments({ keepScroll = false } = {}) {
+		// While a matrix is shown, the list isn't built: the matrix is redrawn instead
+		if (this.viewMode != "segments") {
+			this.renderMatrixSoon();
+			return;
+		}
 		let container = this.$("segments");
 		let scrollTop = container.scrollTop;
 		container.replaceChildren();
@@ -2290,6 +2361,499 @@ var QDAPanel = {
 		setTimeout(() => {
 			this.qda.openPalette(null, items, { x: screenX, y: screenY }, { win: window, fromPanel: true });
 		}, 0);
+	},
+
+	// ---------- View tabs ----------
+
+	setViewMode(mode) {
+		if (!["segments", "doc-matrix", "cooccurrence"].includes(mode)) mode = "segments";
+		if (mode == this.viewMode) return;
+		this.viewMode = mode;
+		this.updateViewUI();
+		if (mode == "segments") {
+			this.matrixModel = null;
+			this.$("matrix").replaceChildren();
+			this.renderSegments();
+		}
+		else {
+			this.renderMatrix({ resetScroll: true });
+		}
+	},
+
+	// Shows the controls of the current view: the search, query and segment
+	// actions belong to the list, the matrix toolbar to the matrices
+	updateViewUI() {
+		let matrix = this.viewMode != "segments";
+		for (let tab of document.querySelectorAll("#view-tabs .view-tab")) {
+			let active = tab.dataset.view == this.viewMode;
+			tab.classList.toggle("active", active);
+			tab.setAttribute("aria-selected", active ? "true" : "false");
+		}
+		for (let id of ["search-row", "match-mode", "copy-button", "note-button", "selection-info", "segments"]) {
+			this.$(id).hidden = matrix;
+		}
+		this.$("matrix-toolbar").hidden = !matrix;
+		this.$("matrix").hidden = !matrix;
+		if (matrix) {
+			this.$("query-clear").hidden = true;
+			this.$("code-memo-bar").hidden = true;
+		}
+	},
+
+	// ---------- Matrices ----------
+
+	// Redraws the matrix once, after everything that changed in this turn
+	renderMatrixSoon() {
+		if (this._matrixPending) return;
+		this._matrixPending = true;
+		Promise.resolve().then(() => {
+			if (!this._matrixPending) return;
+			this._matrixPending = false;
+			if (this.viewMode != "segments") this.renderMatrix();
+		});
+	},
+
+	countKey() {
+		return this.$("include-children").checked ? "total" : "direct";
+	},
+
+	// Collections the "By collection" columns come from: the subcollections of
+	// the scope's collection (or the collection itself without any), else the
+	// library's top-level collections
+	matrixCollections() {
+		let live = list => list.filter(c => c && !c.deleted);
+		if (this.scope.startsWith("collection:")) {
+			let collection = Zotero.Collections.get(parseInt(this.scope.slice(11)));
+			if (!collection) return [];
+			let children = live(collection.getChildCollections());
+			return children.length ? children : [collection];
+		}
+		return live(Zotero.Collections.getByLibrary(this.libraryID) || []);
+	},
+
+	// One column per document with segments shown (scope and active documents)
+	documentColumns() {
+		let columns = new Map();
+		for (let segment of this.segments) {
+			let column = columns.get(segment.topID);
+			if (!column) {
+				let title = this.docs.get(segment.topID).title;
+				column = { kind: "doc", topID: segment.topID, name: title, ids: new Set() };
+				columns.set(segment.topID, column);
+			}
+			column.ids.add(segment.id);
+		}
+		let list = [...columns.values()].sort((a, b) => this.collator.compare(a.name, b.name));
+		for (let column of list) {
+			column.tooltip = `${column.name}\n${column.ids.size} coded segment(s)`;
+		}
+		return list;
+	},
+
+	// One column per collection (with its subcollections), plus the segments
+	// in none of them. A segment counts in every collection it belongs to.
+	collectionColumns(collections) {
+		let columns = [];
+		let filed = new Set();
+		for (let collection of collections) {
+			let itemIDs = this.collectionItemIDs(collection);
+			let ids = new Set();
+			for (let segment of this.segments) {
+				if (itemIDs.has(segment.topID) || itemIDs.has(segment.attachmentID)) {
+					ids.add(segment.id);
+					filed.add(segment.id);
+				}
+			}
+			if (!ids.size) continue;
+			columns.push({
+				kind: "collection",
+				collectionID: collection.id,
+				name: collection.name,
+				ids,
+				tooltip: `Collection: ${collection.name} (with subcollections)\n${ids.size} coded segment(s)`
+			});
+		}
+		columns.sort((a, b) => this.collator.compare(a.name, b.name));
+		let unfiled = this.segments.filter(s => !filed.has(s.id));
+		if (unfiled.length) {
+			let name = this.scope.startsWith("collection:") ? "Not in a subcollection" : "Unfiled";
+			columns.push({
+				kind: "unfiled",
+				name,
+				ids: new Set(unfiled.map(s => s.id)),
+				topIDs: [...new Set(unfiled.map(s => s.topID))],
+				tooltip: `${name}: documents in none of these collections\n${unfiled.length} coded segment(s)`
+			});
+		}
+		return columns;
+	},
+
+	// Code × Document (or × Collection): rows are the codes shown in the tree,
+	// cells the segments with that code in that column
+	docMatrixModel(key) {
+		let collections = this.matrixColumns == "collection" ? this.matrixCollections() : [];
+		let byCollection = collections.length > 0;
+		let columns = byCollection ? this.collectionColumns(collections) : this.documentColumns();
+		let columnsBySegment = new Map();
+		columns.forEach((column, index) => {
+			for (let id of column.ids) {
+				if (!columnsBySegment.has(id)) columnsBySegment.set(id, []);
+				columnsBySegment.get(id).push(index);
+			}
+		});
+		let rows = this.visibleNodes();
+		let max = 0;
+		let cells = rows.map((node) => {
+			let counts = new Array(columns.length).fill(0);
+			for (let id of node[key]) {
+				for (let index of columnsBySegment.get(id) || []) counts[index]++;
+			}
+			for (let count of counts) max = Math.max(max, count);
+			return counts;
+		});
+		return {
+			kind: byCollection ? "collection" : "doc",
+			rows,
+			columns,
+			cells,
+			totals: rows.map(node => node[key].size),
+			max
+		};
+	},
+
+	// Segments in both sets
+	intersectionSize(a, b) {
+		if (a.size > b.size) [a, b] = [b, a];
+		let count = 0;
+		for (let id of a) {
+			if (b.has(id)) count++;
+		}
+		return count;
+	},
+
+	// Code co-occurrence: codes on both axes, cells the segments with both
+	// codes. The diagonal (a code with itself) stays out of the color scale.
+	coocModel(key) {
+		let selectedOnly = this.coocAxis == "selected" && this.selectedPaths.size >= 2;
+		let rows = selectedOnly
+			? this.allNodesInOrder().filter(node => this.selectedPaths.has(node.path))
+			: this.visibleNodes().filter(node => node[key].size > 0);
+		let max = 0;
+		let cells = rows.map(() => new Array(rows.length).fill(0));
+		for (let i = 0; i < rows.length; i++) {
+			cells[i][i] = rows[i][key].size;
+			for (let j = i + 1; j < rows.length; j++) {
+				let count = this.intersectionSize(rows[i][key], rows[j][key]);
+				cells[i][j] = cells[j][i] = count;
+				max = Math.max(max, count);
+			}
+		}
+		let columns = rows.map(node => ({
+			kind: "code",
+			node,
+			name: this.nodeLabel(node),
+			label: node.name,
+			tooltip: `${this.nodeLabel(node)}\n${node[key].size} segment(s)`
+		}));
+		return { kind: "cooccurrence", rows, columns, cells, totals: null, max, selectedOnly };
+	},
+
+	buildMatrixModel() {
+		let key = this.countKey();
+		return this.viewMode == "cooccurrence" ? this.coocModel(key) : this.docMatrixModel(key);
+	},
+
+	codeColor(node) {
+		return node.code ? this.qda.getCodeMeta(this.libraryID, node.code).color : null;
+	},
+
+	updateMatrixToolbar(model) {
+		let cooc = this.viewMode == "cooccurrence";
+		let columns = this.$("matrix-columns");
+		columns.hidden = cooc;
+		if (!cooc) {
+			let hasCollections = this.matrixCollections().length > 0;
+			let effective = model ? (model.kind == "collection" ? "collection" : "doc") : this.matrixColumns;
+			for (let button of columns.querySelectorAll("button")) {
+				button.classList.toggle("active", button.dataset.columns == effective);
+				if (button.dataset.columns == "collection") {
+					button.disabled = !hasCollections;
+					button.title = hasCollections
+						? "One column per collection (with its subcollections)"
+						: "There are no collections in this library";
+				}
+			}
+		}
+		let axis = this.$("cooc-axis");
+		axis.hidden = !cooc || this.selectedPaths.size < 2;
+		let selectedOnly = !!(model && model.selectedOnly);
+		for (let button of axis.querySelectorAll("button")) {
+			button.classList.toggle("active", (button.dataset.axis == "selected") == selectedOnly);
+		}
+		for (let button of document.querySelectorAll("#matrix-display button")) {
+			button.classList.toggle("active", button.dataset.display == this.matrixDisplay);
+		}
+		this.$("matrix-copy").disabled = !model || !model.rows.length || !model.columns.length;
+	},
+
+	renderMatrix({ resetScroll = false } = {}) {
+		this._matrixPending = false;
+		let container = this.$("matrix");
+		let scrollTop = resetScroll ? 0 : container.scrollTop;
+		let scrollLeft = resetScroll ? 0 : container.scrollLeft;
+		container.replaceChildren();
+		this._hoverColumn = -1;
+		let model = null;
+		try {
+			model = this.buildMatrixModel();
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error building the matrix: " + e);
+		}
+		this.matrixModel = model;
+		this.updateMatrixToolbar(model);
+		let title = this.$("segments-title");
+		let info = this.$("matrix-info");
+		info.textContent = "";
+		if (!model) return;
+
+		let cooc = model.kind == "cooccurrence";
+		let columnWord = { doc: "document(s)", collection: "column(s)", cooccurrence: "code(s)" }[model.kind];
+		title.textContent = cooc
+			? `Code co-occurrence — ${model.rows.length} code(s)` + (model.selectedOnly ? " (selected)" : "")
+			: (model.kind == "collection" ? "Code × Collection" : "Code × Document")
+				+ ` — ${model.rows.length} code(s) × ${model.columns.length} ${columnWord}`;
+		if (this.activeDocs.size) title.textContent += " · active documents only";
+		title.title = title.textContent;
+
+		if (!model.rows.length || !model.columns.length) {
+			let text;
+			if (!this.segments.length) {
+				text = "No coded segments in the current scope.";
+			}
+			else if (cooc && model.selectedOnly) {
+				text = "None of the selected codes is in the tree.";
+			}
+			else if (this.filterText) {
+				text = "No code matches the code filter.";
+			}
+			else {
+				text = cooc ? "No codes with segments to compare." : "No codes to show.";
+			}
+			container.append(h("div", { className: "empty-state", text }));
+			return;
+		}
+		info.textContent = model.max
+			? `Max ${model.max} · click a cell to list its segments`
+			: cooc ? "No two codes share a segment" : "";
+
+		let bubbles = this.matrixDisplay == "bubbles";
+		let table = h("table", { className: "matrix-table" + (bubbles ? " bubbles" : " heatmap") + (cooc ? " cooc" : "") });
+		let headRow = h("tr", {},
+			h("th", { className: "corner", text: cooc ? "Code × Code" : "Code" }));
+		for (let column of model.columns) {
+			let color = column.node ? this.codeColor(column.node) : null;
+			headRow.append(h("th", { className: "col-head" + (column.kind == "unfiled" ? " unfiled" : ""), title: column.tooltip },
+				h("div", { className: "col-label" },
+					color ? this.codeDot(color) : null,
+					column.label || column.name)));
+		}
+		if (model.totals) {
+			headRow.append(h("th", { className: "col-head total-head", title: "Segments with the code in all columns, each counted once" },
+				h("div", { className: "col-label" }, "Total")));
+		}
+		let body = h("tbody");
+		model.rows.forEach((node, r) => {
+			let color = this.codeColor(node);
+			let hasChildren = node.sorted.length > 0;
+			let open = this.nodeOpen(node);
+			let rowHead = h("th", {
+					className: "row-head" + (node.code ? "" : " virtual") + (node[this.countKey()].size ? "" : " empty"),
+					title: this.nodeLabel(node),
+					"data-path": node.path,
+					style: cooc ? "" : `padding-left: ${node.depth * 14 + 4}px`
+				},
+				cooc ? null : h("span", {
+					className: "twisty" + (hasChildren ? " clickable" : ""),
+					text: hasChildren ? (open ? "▾" : "▸") : "",
+					title: hasChildren ? (open ? "Collapse" : "Expand") : ""
+				}),
+				color ? this.codeDot(color) : null,
+				h("span", { className: "row-name", text: cooc ? this.nodeLabel(node) : node.name })
+			);
+			let tr = h("tr", {}, rowHead);
+			model.cells[r].forEach((count, c) => {
+				tr.append(this.matrixCell(model, node, r, c, count, color, bubbles));
+			});
+			if (model.totals) {
+				tr.append(h("td", { className: "total", text: String(model.totals[r]) }));
+			}
+			body.append(tr);
+		});
+		table.append(h("thead", {}, headRow), body);
+		container.append(table);
+		container.scrollTop = scrollTop;
+		container.scrollLeft = scrollLeft;
+	},
+
+	matrixCell(model, node, r, c, count, color, bubbles) {
+		let column = model.columns[c];
+		let diagonal = model.kind == "cooccurrence" && r == c;
+		let rowLabel = this.nodeLabel(node);
+		let cell = h("td", { className: "cell" });
+		if (diagonal) {
+			cell.classList.add("diagonal");
+			cell.textContent = count ? String(count) : "—";
+			cell.title = `${rowLabel}: ${count} segment(s) with this code\n(the diagonal is the code itself, not a co-occurrence)`;
+			return cell;
+		}
+		if (!count) {
+			cell.classList.add("zero");
+			cell.append(h("span", { className: "zero-dot" }));
+			return cell;
+		}
+		let ratio = model.max ? count / model.max : 0;
+		cell.classList.add("clickable");
+		cell.dataset.row = r;
+		cell.dataset.col = c;
+		cell.title = model.kind == "cooccurrence"
+			? `${rowLabel} AND ${column.name}: ${count} segment(s)\nClick to list them`
+			: `${rowLabel} in “${column.name}”: ${count} segment(s)\nClick to list them`;
+		if (bubbles) {
+			// Area proportional to the count
+			let size = Math.round(6 + 16 * Math.sqrt(ratio));
+			cell.append(h("span", {
+				className: "bubble",
+				style: `width: ${size}px; height: ${size}px;` + (color ? ` background-color: ${color};` : "")
+			}));
+		}
+		else {
+			let percent = Math.round(10 + 70 * ratio);
+			cell.textContent = String(count);
+			cell.style.backgroundColor = `color-mix(in srgb, var(--accent) ${percent}%, transparent)`;
+			if (percent >= 50) cell.classList.add("strong");
+		}
+		return cell;
+	},
+
+	onMatrixClick(event) {
+		let twisty = event.target.closest(".row-head .twisty.clickable");
+		if (twisty) {
+			let path = twisty.closest(".row-head").dataset.path;
+			if (this.expanded.has(path)) this.expanded.delete(path);
+			else this.expanded.add(path);
+			this.renderTree();
+			return;
+		}
+		let cell = event.target.closest("td.clickable");
+		let model = this.matrixModel;
+		if (!cell || !model) return;
+		let node = model.rows[parseInt(cell.dataset.row)];
+		let column = model.columns[parseInt(cell.dataset.col)];
+		if (!node || !column) return;
+		if (column.kind == "code") {
+			if (column.node == node) return;
+			this.drillDown({
+				paths: [node.path, column.node.path],
+				and: true,
+				status: `Segments with both “${this.nodeLabel(node)}” and “${column.name}”.`
+			});
+		}
+		else if (column.kind == "doc") {
+			this.drillDown({
+				paths: [node.path],
+				topIDs: [column.topID],
+				status: `Segments of “${this.nodeLabel(node)}” in the activated document “${column.name}”.`
+			});
+		}
+		else if (column.kind == "collection") {
+			this.drillDown({
+				paths: [node.path],
+				collectionID: column.collectionID,
+				status: `Segments of “${this.nodeLabel(node)}” in the collection “${column.name}”.`
+			});
+		}
+		else {
+			this.drillDown({
+				paths: [node.path],
+				topIDs: column.topIDs,
+				status: `Segments of “${this.nodeLabel(node)}” in ${column.topIDs.length} activated document(s) (${column.name.toLowerCase()}).`
+			});
+		}
+	},
+
+	// From a matrix cell to the Segments tab with exactly that cell's segments:
+	// its code(s) picked (AND for a pair), its document activated or its
+	// collection as the scope, and the list's search and filters cleared.
+	drillDown({ paths, and = false, topIDs = null, collectionID = null, status = "" }) {
+		this.uncodedMode = false;
+		this.selectedPaths = new Set(paths);
+		this.excludedPaths = new Set();
+		if (and) this.matchMode = "and";
+		this.search = null;
+		this.$("segment-search").value = "";
+		this.typeFilter = "all";
+		this.$("type-filter").value = "all";
+		this.colorFilter = null;
+		this.selectedSegmentIDs = new Set();
+		for (let path of paths) {
+			let parts = path.split("/");
+			for (let i = 1; i < parts.length; i++) {
+				this.expanded.add(parts.slice(0, i).join("/"));
+			}
+		}
+		this.viewMode = "segments";
+		this.matrixModel = null;
+		this.$("matrix").replaceChildren();
+		this.updateViewUI();
+		if (collectionID) {
+			this.scope = "collection:" + collectionID;
+			this.fillScopeMenu();
+			this.applyScope();
+		}
+		else if (topIDs) {
+			this.setActiveDocs(topIDs);
+		}
+		else {
+			this.renderTree();
+			this.renderSegments();
+		}
+		let row = [...document.querySelectorAll("#code-tree .node-row.selected")]
+			.find(el => el.dataset.path == paths[0]);
+		row?.scrollIntoView({ block: "nearest" });
+		this.setStatus(status);
+	},
+
+	// Column hover: rows are highlighted in CSS, columns need this
+	highlightMatrixColumn(cell) {
+		let index = cell && cell.cellIndex > 0 ? cell.cellIndex : -1;
+		if (index == this._hoverColumn) return;
+		let table = this.$("matrix").querySelector("table");
+		if (table) {
+			for (let row of table.rows) {
+				if (this._hoverColumn > 0) row.cells[this._hoverColumn]?.classList.remove("col-hover");
+				if (index > 0) row.cells[index]?.classList.add("col-hover");
+			}
+		}
+		this._hoverColumn = index;
+	},
+
+	// The matrix shown, as tab-separated values for spreadsheets and R
+	copyMatrix() {
+		let model = this.buildMatrixModel();
+		if (!model.rows.length || !model.columns.length) return;
+		let clean = value => String(value).replace(/[\t\r\n]+/g, " ").trim();
+		let header = ["Code", ...model.columns.map(c => c.name)];
+		if (model.totals) header.push("Total");
+		let lines = [header.map(clean).join("\t")];
+		model.rows.forEach((node, r) => {
+			let values = [this.nodeLabel(node), ...model.cells[r]];
+			if (model.totals) values.push(model.totals[r]);
+			lines.push(values.map(clean).join("\t"));
+		});
+		Zotero.Utilities.Internal.copyTextToClipboard(lines.join("\n") + "\n");
+		this.setStatus(`Table copied as TSV (${model.rows.length} row(s) × ${model.columns.length} column(s)): paste it into a spreadsheet or R.`);
 	},
 
 	// ---------- Actions ----------

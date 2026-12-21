@@ -839,3 +839,251 @@ button.primary {
 	margin-top: 6px;
 	cursor: auto;
 }
+
+/* ---------- View tabs ---------- */
+
+/* Controls of the other view are hidden with the hidden attribute */
+#segments-pane [hidden] {
+	display: none !important;
+}
+
+#view-tabs {
+	display: flex;
+	gap: 2px;
+	padding: 6px 12px 0;
+	border-bottom: 1px solid var(--border);
+	background: var(--bg-alt);
+}
+
+.view-tab {
+	margin: 0 0 -1px;
+	padding: 5px 14px;
+	border: 1px solid transparent;
+	border-bottom: none;
+	border-radius: 5px 5px 0 0;
+	background: none;
+	color: var(--fg-muted);
+	font: inherit;
+	cursor: pointer;
+}
+
+.view-tab:hover {
+	color: var(--fg);
+	background: var(--bg-hover);
+}
+
+.view-tab.active {
+	border-color: var(--border);
+	background: var(--bg);
+	color: var(--accent);
+	font-weight: 600;
+	box-shadow: inset 0 2px 0 var(--accent);
+}
+
+/* ---------- Matrices ---------- */
+
+#matrix-toolbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	margin-top: 8px;
+}
+
+.toggle-group button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+#matrix-info {
+	flex: 1;
+	color: var(--fg-muted);
+	font-size: 12px;
+}
+
+#matrix {
+	--grid: light-dark(#ececef, #2d2d31);
+	--hover-tint: light-dark(rgba(0, 0, 0, 0.06), rgba(255, 255, 255, 0.07));
+	--heat-strong-fg: light-dark(#ffffff, #10151d);
+	flex: 1;
+	overflow: auto;
+	outline: none;
+}
+
+.matrix-table {
+	border-collapse: separate;
+	border-spacing: 0;
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+
+.matrix-table th,
+.matrix-table td {
+	border-right: 1px solid var(--grid);
+	border-bottom: 1px solid var(--grid);
+}
+
+/* Sticky header row and code column */
+.matrix-table thead th {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background: var(--bg);
+	border-bottom: 1px solid var(--border);
+	vertical-align: bottom;
+	font-weight: normal;
+}
+
+.matrix-table .row-head {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	max-width: 280px;
+	padding: 3px 10px 3px 4px;
+	background: var(--bg);
+	border-right: 1px solid var(--border);
+	text-align: left;
+	font-weight: normal;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.matrix-table thead th.corner {
+	left: 0;
+	z-index: 3;
+	padding: 6px 10px;
+	text-align: left;
+	color: var(--fg-muted);
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	border-right: 1px solid var(--border);
+}
+
+/* Rotated column headers, cut with an ellipsis (full name in the tooltip) */
+.col-head {
+	min-width: 34px;
+	padding: 6px 2px;
+}
+
+.col-label {
+	display: inline-block;
+	writing-mode: vertical-rl;
+	transform: rotate(180deg);
+	max-height: 150px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.col-label .code-dot {
+	margin-bottom: 4px;
+}
+
+.col-head.unfiled .col-label,
+.total-head .col-label {
+	font-style: italic;
+	color: var(--fg-muted);
+}
+
+.row-head .twisty {
+	display: inline-block;
+	width: 14px;
+}
+
+.row-head .twisty.clickable {
+	cursor: pointer;
+}
+
+.row-head .twisty.clickable:hover {
+	color: var(--accent);
+}
+
+.row-head .code-dot {
+	margin-right: 5px;
+	vertical-align: middle;
+}
+
+.row-head.virtual .row-name {
+	font-style: italic;
+}
+
+.row-head.empty .row-name {
+	color: var(--fg-muted);
+}
+
+.matrix-table td {
+	min-width: 34px;
+	height: 24px;
+	padding: 0 4px;
+	text-align: center;
+	vertical-align: middle;
+}
+
+.matrix-table td.total {
+	font-weight: 600;
+	border-left: 1px solid var(--border);
+	color: var(--fg-muted);
+}
+
+.matrix-table td.clickable {
+	cursor: pointer;
+}
+
+.matrix-table.heatmap td.clickable.strong {
+	color: var(--heat-strong-fg);
+	font-weight: 600;
+}
+
+.matrix-table td.clickable:hover {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+
+/* Zero: a faint dot, so dense matrices stay readable */
+.zero-dot {
+	display: inline-block;
+	width: 3px;
+	height: 3px;
+	border-radius: 50%;
+	background: var(--fg-muted);
+	opacity: 0.3;
+	vertical-align: middle;
+}
+
+/* Bubbles: area proportional to the count, in the code's color */
+.bubble {
+	display: inline-block;
+	border-radius: 50%;
+	background-color: var(--accent);
+	opacity: 0.85;
+	vertical-align: middle;
+}
+
+/* The diagonal of the co-occurrence matrix: the code itself */
+.matrix-table td.diagonal {
+	color: var(--fg-muted);
+	font-style: italic;
+	background: repeating-linear-gradient(135deg, var(--bg-alt) 0 4px, var(--bg) 4px 8px);
+}
+
+/* Row and column hover (a tint over the cell's own background) */
+.matrix-table tbody tr:hover > td,
+.matrix-table td.col-hover {
+	box-shadow: inset 0 0 0 999px var(--hover-tint);
+}
+
+.matrix-table tbody tr:hover > .row-head,
+.matrix-table thead th.col-hover {
+	background: var(--bg-hover);
+}
+
+.row-head .row-name {
+	display: inline-block;
+	max-width: 260px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	vertical-align: middle;
+}
