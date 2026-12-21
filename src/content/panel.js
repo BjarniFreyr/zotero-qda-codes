@@ -1,4 +1,4 @@
-/* global ChromeUtils, Services, PathUtils, window, document */
+/* global ChromeUtils, Services, PathUtils, IOUtils, DOMParser, window, document */
 "use strict";
 
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
@@ -27,6 +27,54 @@ function escapeHTML(str) {
 		.replace(/</g, "&lt;")
 		.replace(/>/g, "&gt;")
 		.replace(/"/g, "&quot;");
+}
+
+// One CSV field (RFC 4180): quoted when it holds a comma, a quote or a line
+// break, with inner quotes doubled
+function csvField(value) {
+	let text = value == null ? "" : String(value);
+	return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+}
+
+// A whole CSV file: CRLF line ends, and a byte order mark so that Excel reads
+// it as UTF-8 (R's read.csv / readr::read_csv skip it)
+function csvText(rows) {
+	return "\uFEFF" + rows.map(row => row.map(csvField).join(",")).join("\r\n") + "\r\n";
+}
+
+// Text for XML attributes and elements, without the characters XML forbids
+function escapeXML(str) {
+	return String(str)
+		.replace(/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, "")
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&apos;");
+}
+
+// Text in a Markdown table cell
+function markdownCell(str) {
+	return String(str).replace(/\s*[\r\n]+\s*/g, " ").replace(/\|/g, "\\|").trim();
+}
+
+// Today as YYYY-MM-DD (local time), for file names
+function isoDate(date = new Date()) {
+	let pad = n => String(n).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+// A random RFC 4122 version 4 UUID
+function newGUID() {
+	if (window.crypto && window.crypto.randomUUID) {
+		return window.crypto.randomUUID();
+	}
+	let bytes = new Uint8Array(16);
+	window.crypto.getRandomValues(bytes);
+	bytes[6] = (bytes[6] & 0x0f) | 0x40;
+	bytes[8] = (bytes[8] & 0x3f) | 0x80;
+	let hex = [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+	return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 // The arguments openPanel() passed to this window ({ qda, options })
@@ -210,6 +258,7 @@ var QDAPanel = {
 		if (this._openSegmentTimer) {
 			clearTimeout(this._openSegmentTimer);
 		}
+		this.$("export-menu")?.hidePopup();
 	},
 
 	$(id) {
@@ -241,6 +290,31 @@ var QDAPanel = {
 			}
 		});
 		this.$("refresh-button").addEventListener("click", () => this.reload());
+		// Export / Import menu
+		let exportButton = this.$("export-button");
+		let exportMenu = this.$("export-menu");
+		exportButton.addEventListener("click", () => {
+			this.updateExportMenu();
+			exportMenu.openPopup(exportButton, "after_end", 0, 2, false, false);
+		});
+		exportMenu.addEventListener("popupshowing", (event) => {
+			if (event.target == exportMenu) this.updateExportMenu();
+		});
+		let fileActions = {
+			"export-segments-csv": () => this.exportSegmentsCSV(),
+			"export-segments-md": () => this.exportSegmentsMarkdown(),
+			"export-docmatrix-csv": () => this.exportMatrixCSV("doc-matrix"),
+			"export-cooc-csv": () => this.exportMatrixCSV("cooccurrence"),
+			"export-codebook-md": () => this.exportCodebookMarkdown(),
+			"export-codebook-json": () => this.exportCodebookJSON(),
+			"export-codebook-qdc": () => this.exportCodebookQDC(),
+			"import-codebook-json": () => this.importCodebookJSON(),
+			"import-codebook-qdc": () => this.importCodebookQDC()
+		};
+		for (let [id, action] of Object.entries(fileActions)) {
+			// The file picker opens once the menu has closed
+			this.$(id).addEventListener("command", () => setTimeout(() => this.runFileAction(action), 0));
+		}
 		this.$("code-filter").addEventListener("input", (event) => {
 			this.filterText = fold(event.target.value.trim());
 			this.renderTree();
@@ -3368,6 +3442,650 @@ var QDAPanel = {
 		finally {
 			this.updateSelectionUI();
 		}
+	},
+
+	// ---------- Export and import ----------
+
+	// Enables the Export menu's items for what can be exported right now
+	updateExportMenu() {
+		let library = Zotero.Libraries.get(this.libraryID);
+		let editable = !!(library && library.editable);
+		let listed = this.viewMode == "segments" ? this.listedSegments.length : 0;
+		let picked = listed ? this.pickedSegments().length : 0;
+		let hasSegments = this.segments.length > 0;
+		let hasCodes = !!(this.tree && this.tree.sorted.length);
+		let set = (id, enabled) => {
+			if (enabled) this.$(id).removeAttribute("disabled");
+			else this.$(id).setAttribute("disabled", "true");
+		};
+		this.$("export-segments-caption").setAttribute("label", !listed
+			? (this.viewMode == "segments" ? "Segments (none listed)" : "Segments (only in the Segments tab)")
+			: picked ? `Segments (${picked} selected)` : `Segments (${listed} listed)`);
+		set("export-segments-csv", listed > 0);
+		set("export-segments-md", listed > 0);
+		let byCollection = this.matrixColumns == "collection" && this.matrixCollections().length > 0;
+		this.$("export-docmatrix-csv").setAttribute("label",
+			`Export Code × ${byCollection ? "Collection" : "Document"} matrix as CSV…`);
+		set("export-docmatrix-csv", hasSegments);
+		set("export-cooc-csv", hasSegments);
+		this.$("export-codebook-caption").setAttribute("label",
+			`Codebook (${library ? library.name : "library"}, ${this.qda.prefix})`);
+		set("export-codebook-md", hasCodes);
+		set("export-codebook-json", hasCodes);
+		set("export-codebook-qdc", hasCodes);
+		for (let id of ["import-codebook-json", "import-codebook-qdc"]) {
+			set(id, editable);
+			this.$(id).setAttribute("tooltiptext", editable ? "" : "This library is read-only.");
+		}
+	},
+
+	// Runs one export or import at a time, reporting errors in the status line
+	async runFileAction(action) {
+		if (this._fileBusy) return;
+		this._fileBusy = true;
+		try {
+			await action();
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error: " + (e && e.message ? e.message : e));
+		}
+		finally {
+			this._fileBusy = false;
+		}
+	},
+
+	// Zotero's file picker. `mode` is "save" or "open"; `filters` a list of
+	// [label, pattern]. Returns the chosen path, or null when cancelled.
+	async pickFile({ mode, title, defaultName = "", filters = [] }) {
+		let { FilePicker } = ChromeUtils.importESModule("chrome://zotero/content/modules/filePicker.mjs");
+		let fp = new FilePicker();
+		fp.init(window, title, mode == "save" ? fp.modeSave : fp.modeOpen);
+		for (let [label, pattern] of filters) {
+			fp.appendFilter(label, pattern);
+		}
+		fp.appendFilters(fp.filterAll);
+		if (defaultName) fp.defaultString = defaultName;
+		let result = await fp.show();
+		if (result != fp.returnOK && result != fp.returnReplace) return null;
+		let file = fp.file;
+		let path = typeof file == "string" ? file : file && file.path;
+		return path || null;
+	},
+
+	// Asks where to save, then writes `content` as UTF-8. Returns the file
+	// name, or null when cancelled.
+	async saveTextFile({ title, defaultName, filterLabel, extension, content }) {
+		let path = await this.pickFile({
+			mode: "save",
+			title,
+			defaultName,
+			filters: [[filterLabel, "*" + extension]]
+		});
+		if (!path) return null;
+		// No extension typed: add the format's own
+		if (!/\.[^\\/.]+$/.test(path)) path += extension;
+		await IOUtils.writeUTF8(path, content);
+		return PathUtils.filename(path);
+	},
+
+	// Asks for a file and reads it as text. Returns { name, text } or null.
+	async openTextFile({ title, filterLabel, pattern }) {
+		let path = await this.pickFile({ mode: "open", title, filters: [[filterLabel, pattern]] });
+		if (!path) return null;
+		let text = await IOUtils.readUTF8(path);
+		return { name: PathUtils.filename(path), text: text.replace(/^\uFEFF/, "") };
+	},
+
+	libraryName() {
+		let library = Zotero.Libraries.get(this.libraryID);
+		return library ? library.name : "";
+	},
+
+	// The scope in words, with the active documents
+	scopeDescription() {
+		return this.scopeLabel() + (this.activeDocs.size ? ` · ${this.activeDocs.size} active document(s)` : "");
+	},
+
+	// ----- Segment data -----
+
+	// Author(s), year, title and collections of a segment's work, cached in
+	// `cache` (a Map) for one export
+	workInfo(segment, cache) {
+		let info = cache.get(segment.topID);
+		if (info) return info;
+		let top = Zotero.Items.get(segment.topID);
+		info = { title: "", author: "", year: "", collections: "" };
+		if (top) {
+			info.title = top.getDisplayTitle();
+			if (top.isRegularItem()) {
+				info.author = this.creatorNames(top);
+				let year = (top.getField("date", true, true) || "").slice(0, 4);
+				info.year = year && year != "0000" ? year : "";
+			}
+			info.collections = Zotero.Collections.get(top.getCollections())
+				.filter(c => c && !c.deleted)
+				.map(c => c.name)
+				.sort(this.collator.compare)
+				.join("; ");
+		}
+		cache.set(segment.topID, info);
+		return info;
+	},
+
+	// "Last, First; Last2, First2" for the item's main creators (authors, or
+	// whatever its type's primary creator type is)
+	creatorNames(item) {
+		let creators = item.getCreators();
+		let primary = Zotero.CreatorTypes.getPrimaryIDForType(item.itemTypeID);
+		let main = creators.filter(c => c.creatorTypeID == primary);
+		return (main.length ? main : creators)
+			.map(c => (c.fieldMode == 1 || !c.firstName ? c.lastName : `${c.lastName}, ${c.firstName}`))
+			.filter(Boolean)
+			.join("; ");
+	},
+
+	// "library" or "groups/<groupID>", for zotero:// links
+	libraryURIBase() {
+		let library = Zotero.Libraries.get(this.libraryID);
+		if (library && library.libraryType == "group") {
+			return "groups/" + Zotero.Groups.getGroupIDFromLibraryID(this.libraryID);
+		}
+		return "library";
+	},
+
+	// The page number (1-based) of a PDF annotation, from its position
+	annotationPageNumber(item) {
+		try {
+			let position = JSON.parse(item.annotationPosition);
+			if (position && Number.isInteger(position.pageIndex)) return position.pageIndex + 1;
+		}
+		catch (e) {}
+		return null;
+	},
+
+	// A zotero:// link that opens the segment's annotation in the reader (in
+	// PDFs), or selects its attachment (in EPUBs and snapshots)
+	segmentLink(segment) {
+		let attachment = Zotero.Items.get(segment.attachmentID);
+		if (!attachment) return "";
+		let base = this.libraryURIBase();
+		if (attachment.attachmentContentType != "application/pdf") {
+			return `zotero://select/${base}/items/${attachment.key}`;
+		}
+		let params = [];
+		let page = this.annotationPageNumber(segment.item);
+		if (page) params.push("page=" + page);
+		params.push("annotation=" + encodeURIComponent(segment.key));
+		return `zotero://open-pdf/${base}/items/${attachment.key}?` + params.join("&");
+	},
+
+	// Codes of a segment as paths ("theme/subtheme")
+	segmentCodePaths(segment) {
+		return segment.codes.map(c => this.qda.codeLabel(c));
+	},
+
+	segmentPlaceholder(segment) {
+		return segment.type == "image" ? "[image area]" : segment.type == "ink" ? "[ink]" : "[no text]";
+	},
+
+	// ----- Segment exports -----
+
+	async exportSegmentsCSV() {
+		let segments = this.viewMode == "segments" ? this.actionSegments() : [];
+		if (!segments.length) return;
+		let cache = new Map();
+		let rows = [["Document", "Author", "Year", "Collection", "Page", "Type", "Color", "DateAdded",
+			"Text", "Comment", "Codes", "ZoteroLink"]];
+		for (let segment of segments) {
+			let work = this.workInfo(segment, cache);
+			rows.push([
+				work.title,
+				work.author,
+				work.year,
+				work.collections,
+				segment.page,
+				segment.type,
+				segment.color,
+				segment.dateAdded,
+				segment.text,
+				segment.comment,
+				this.segmentCodePaths(segment).join("; "),
+				this.segmentLink(segment)
+			]);
+		}
+		let name = await this.saveTextFile({
+			title: "Export segments as CSV",
+			defaultName: `qda-segments-${isoDate()}.csv`,
+			filterLabel: "CSV (comma-separated values)",
+			extension: ".csv",
+			content: csvText(rows)
+		});
+		if (name) this.setStatus(`Exported ${segments.length} segment(s) to ${name}.`);
+	},
+
+	async exportSegmentsMarkdown() {
+		let segments = this.viewMode == "segments" ? this.actionSegments() : [];
+		if (!segments.length) return;
+		let picked = this.pickedSegments().length > 0;
+		let chronological = this.sortMode == "newest" || this.sortMode == "oldest";
+		let docCount = new Set(segments.map(s => s.topID)).size;
+		let lines = [
+			`# ${this.listName("; ") || "Coded segments"}`,
+			"",
+			`- **Exported:** ${new Date().toLocaleString()}`,
+			`- **Library:** ${this.libraryName()}`,
+			`- **Scope:** ${this.scopeDescription()}`,
+			`- **Segments:** ${segments.length}${picked ? " (selected)" : ""} in ${docCount} document(s)`,
+			""
+		];
+		if (chronological) {
+			// One list in date order, each segment naming its document
+			for (let segment of segments) {
+				lines.push("---", "", ...this.segmentMarkdown(segment, { showDoc: true, showDate: true }));
+			}
+		}
+		else {
+			// Grouped by document, in the order the documents first appear
+			let groups = new Map();
+			for (let segment of segments) {
+				if (!groups.has(segment.topID)) groups.set(segment.topID, []);
+				groups.get(segment.topID).push(segment);
+			}
+			for (let [topID, list] of groups) {
+				lines.push(`## ${this.docs.get(topID).title}`, "", `*${list.length} segment(s)*`, "");
+				list.forEach((segment, index) => {
+					if (index) lines.push("---", "");
+					lines.push(...this.segmentMarkdown(segment));
+				});
+			}
+		}
+		let name = await this.saveTextFile({
+			title: "Export segments as Markdown",
+			defaultName: `qda-segments-${isoDate()}.md`,
+			filterLabel: "Markdown",
+			extension: ".md",
+			content: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n"
+		});
+		if (name) this.setStatus(`Exported ${segments.length} segment(s) to ${name}.`);
+	},
+
+	// The lines of one segment in the Markdown export
+	segmentMarkdown(segment, { showDoc = false, showDate = false } = {}) {
+		let info = [];
+		if (showDoc) info.push(`**${this.docs.get(segment.topID).title}**`);
+		info.push(segment.page ? `**p. ${segment.page}**` : "**no page**");
+		if (segment.type != "highlight") info.push(segment.type);
+		if (showDate && segment.dateAdded) {
+			try {
+				info.push(Zotero.Date.sqlToDate(segment.dateAdded, true).toLocaleString());
+			}
+			catch (e) {
+				info.push(segment.dateAdded);
+			}
+		}
+		let link = this.segmentLink(segment);
+		if (link) info.push(`[Open in Zotero](${link})`);
+		let lines = [info.join(" · "), ""];
+		let text = segment.text ? segment.text.replace(/\r\n?/g, "\n").trim() : "";
+		if (text) {
+			lines.push(...text.split("\n").map(line => (line.trim() ? "> " + line : ">")));
+		}
+		else {
+			lines.push(`> *${this.segmentPlaceholder(segment)}*`);
+		}
+		lines.push("");
+		if (segment.comment) {
+			let comment = segment.comment.replace(/\r\n?/g, "\n").trim().split("\n").join("  \n");
+			lines.push(`**Comment:** ${comment}`, "");
+		}
+		let codes = this.segmentCodePaths(segment);
+		if (codes.length) {
+			lines.push(`**Codes:** ${codes.map(c => "`" + c.replace(/`/g, "'") + "`").join(", ")}`, "");
+		}
+		return lines;
+	},
+
+	// ----- Matrix exports -----
+
+	// `kind` is "doc-matrix" or "cooccurrence", with the settings of its tab
+	// (columns or axes, Include subcodes) and the rows of the code tree
+	async exportMatrixCSV(kind) {
+		if (!this.segments.length) return;
+		let key = this.countKey();
+		let model = kind == "cooccurrence" ? this.coocModel(key) : this.docMatrixModel(key);
+		if (!model.rows.length || !model.columns.length) {
+			this.setStatus(kind == "cooccurrence"
+				? "The co-occurrence matrix is empty: no codes with segments to compare."
+				: "The matrix is empty: no codes are shown in the code tree.");
+			return;
+		}
+		let header = ["Code", ...model.columns.map(c => (c.node ? c.node.path : c.name))];
+		if (model.totals) header.push("Total");
+		let rows = [header];
+		model.rows.forEach((node, r) => {
+			let values = [node.path, ...model.cells[r]];
+			if (model.totals) values.push(model.totals[r]);
+			rows.push(values);
+		});
+		let fileKind = { doc: "code-document", collection: "code-collection", cooccurrence: "cooccurrence" }[model.kind];
+		let title = { doc: "Code × Document", collection: "Code × Collection", cooccurrence: "Co-occurrence" }[model.kind];
+		let name = await this.saveTextFile({
+			title: `Export ${title} matrix as CSV`,
+			defaultName: `qda-${fileKind}-matrix-${isoDate()}.csv`,
+			filterLabel: "CSV (comma-separated values)",
+			extension: ".csv",
+			content: csvText(rows)
+		});
+		if (name) {
+			this.setStatus(`Exported the ${title} matrix (${model.rows.length} code(s) × ${model.columns.length} column(s)`
+				+ `${key == "total" ? ", including subcodes" : ""}) to ${name}.`);
+		}
+	},
+
+	// ----- Codebook exports -----
+
+	// Every code with a color or memo: { key: { color, memo, updatedAt } }
+	codebookMeta() {
+		let result = {};
+		for (let node of this.allNodesInOrder()) {
+			if (!node.code) continue;
+			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
+			if (!meta.color && !meta.memo) continue;
+			let record = { updatedAt: meta.updatedAt };
+			if (meta.color) record.color = meta.color;
+			if (meta.memo) record.memo = meta.memo;
+			result[this.qda.codeKey(node.code)] = record;
+		}
+		return result;
+	},
+
+	async exportCodebookMarkdown() {
+		let nodes = this.allNodesInOrder();
+		if (!nodes.length) return;
+		let codes = nodes.filter(n => n.code);
+		let withMemo = codes.filter(n => this.qda.getCodeMeta(this.libraryID, n.code).memo).length;
+		let lines = [
+			`# Codebook — ${this.libraryName()}`,
+			"",
+			`- **Library:** ${this.libraryName()}`,
+			`- **Code prefix:** \`${this.qda.prefix}\``,
+			`- **Exported:** ${new Date().toLocaleString()}`,
+			`- **Codes:** ${codes.length} (${withMemo} with a memo)`,
+			`- **Segment counts from:** ${this.scopeDescription()}`,
+			"",
+			"## Overview",
+			"",
+			"| Code | Segments | With subcodes | Color | Memo |",
+			"| --- | ---: | ---: | --- | :---: |"
+		];
+		for (let node of nodes) {
+			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+			let indent = "&nbsp;&nbsp;&nbsp;&nbsp;".repeat(node.depth);
+			let name = markdownCell(node.name) + (node.code ? "" : " *(group)*");
+			lines.push(`| ${indent}${node.depth ? "↳ " : ""}${name} `
+				+ `| ${node.code ? node.direct.size : ""} `
+				+ `| ${node.sorted.length ? node.total.size : ""} `
+				+ `| ${meta && meta.color ? markdownCell(this.qda.colorName(meta.color)) : ""} `
+				+ `| ${meta && meta.memo ? "✓" : ""} |`);
+		}
+		lines.push("", "## Code definitions", "");
+		for (let node of codes) {
+			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
+			let facts = [`Segments: ${node.direct.size}`];
+			if (node.sorted.length) facts.push(`with subcodes: ${node.total.size}`);
+			if (meta.color) facts.push(`color: ${this.qda.colorName(meta.color)}`);
+			lines.push(`### ${this.nodeLabel(node)}`, "", `*${facts.join(" · ")}*`, "");
+			lines.push(meta.memo ? meta.memo.replace(/\r\n?/g, "\n").trim() : "*No memo.*", "");
+		}
+		let name = await this.saveTextFile({
+			title: "Export codebook as Markdown",
+			defaultName: `qda-codebook-${isoDate()}.md`,
+			filterLabel: "Markdown",
+			extension: ".md",
+			content: lines.join("\n").trim() + "\n"
+		});
+		if (name) this.setStatus(`Exported the codebook (${codes.length} code(s)) to ${name}.`);
+	},
+
+	async exportCodebookJSON() {
+		let codes = this.qda.allCodes(this.libraryID)
+			.sort((a, b) => this.collator.compare(this.qda.codeLabel(a), this.qda.codeLabel(b)));
+		if (!codes.length) return;
+		let data = {
+			qdaCodesExport: 1,
+			prefix: this.qda.prefix,
+			exportedAt: new Date().toISOString(),
+			library: this.libraryName(),
+			codes,
+			meta: this.codebookMeta(),
+			pinned: this.qda.pinnedCodes(this.libraryID)
+		};
+		let name = await this.saveTextFile({
+			title: "Export codebook as JSON",
+			defaultName: `qda-codebook-${isoDate()}.json`,
+			filterLabel: "JSON",
+			extension: ".json",
+			content: JSON.stringify(data, null, "\t") + "\n"
+		});
+		if (name) this.setStatus(`Exported the codebook (${codes.length} code(s)) to ${name}.`);
+	},
+
+	// REFI-QDA Codebook (urn:QDA-XML:codebook:1.0), readable by MAXQDA, NVivo,
+	// ATLAS.ti and other QDA software. Levels without a code of their own are
+	// exported as non-codable codes.
+	codebookQDC() {
+		let lines = [
+			'<?xml version="1.0" encoding="utf-8"?>',
+			'<CodeBook xmlns="urn:QDA-XML:codebook:1.0" origin="QDA Codes for Zotero">',
+			"\t<Codes>"
+		];
+		let count = 0;
+		let emit = (node, depth) => {
+			let indent = "\t".repeat(depth);
+			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : { color: null, memo: "" };
+			let attrs = `guid="${newGUID()}" name="${escapeXML(node.name)}" isCodable="${node.code ? "true" : "false"}"`;
+			if (meta.color) attrs += ` color="${escapeXML(meta.color.toUpperCase())}"`;
+			if (node.code) count++;
+			if (!meta.memo && !node.sorted.length) {
+				lines.push(`${indent}<Code ${attrs}/>`);
+				return;
+			}
+			lines.push(`${indent}<Code ${attrs}>`);
+			if (meta.memo) {
+				lines.push(`${indent}\t<Description>${escapeXML(meta.memo)}</Description>`);
+			}
+			for (let child of node.sorted) emit(child, depth + 1);
+			lines.push(`${indent}</Code>`);
+		};
+		for (let node of (this.tree ? this.tree.sorted : [])) emit(node, 2);
+		lines.push("\t</Codes>", "</CodeBook>");
+		return { xml: lines.join("\r\n") + "\r\n", count };
+	},
+
+	async exportCodebookQDC() {
+		if (!this.tree || !this.tree.sorted.length) return;
+		let { xml, count } = this.codebookQDC();
+		let name = await this.saveTextFile({
+			title: "Export codebook as REFI-QDA",
+			defaultName: `qda-codebook-${isoDate()}.qdc`,
+			filterLabel: "REFI-QDA Codebook (*.qdc)",
+			extension: ".qdc",
+			content: xml
+		});
+		if (name) this.setStatus(`Exported the codebook (${count} code(s)) as REFI-QDA to ${name}.`);
+	},
+
+	// ----- Codebook imports -----
+
+	canImport() {
+		let library = Zotero.Libraries.get(this.libraryID);
+		if (library && library.editable) return true;
+		Services.prompt.alert(window, "Import codebook", "This library is read-only.");
+		return false;
+	},
+
+	async importCodebookJSON() {
+		if (!this.canImport()) return;
+		let file = await this.openTextFile({
+			title: "Import codebook from JSON",
+			filterLabel: "QDA Codes codebook (*.json)",
+			pattern: "*.json"
+		});
+		if (!file) return;
+		let data;
+		try {
+			data = JSON.parse(file.text);
+		}
+		catch (e) {
+			Services.prompt.alert(window, "Import codebook", `“${file.name}” isn't a valid JSON file.\n\n${e.message || e}`);
+			return;
+		}
+		if (!data || typeof data != "object" || data.qdaCodesExport != 1 || !Array.isArray(data.codes)) {
+			Services.prompt.alert(window, "Import codebook",
+				`“${file.name}” isn't a codebook exported by QDA Codes (Export codebook as JSON…).`);
+			return;
+		}
+		// Codes lose the file's prefix and get this library's (in makeCode)
+		let filePrefix = typeof data.prefix == "string" ? data.prefix : "";
+		let pathOf = (code) => {
+			let path = String(code || "").trim();
+			if (filePrefix && path.toLowerCase().startsWith(filePrefix.toLowerCase())) {
+				path = path.slice(filePrefix.length);
+			}
+			return path;
+		};
+		let meta = data.meta && typeof data.meta == "object" ? data.meta : {};
+		let entries = [];
+		for (let code of data.codes) {
+			if (typeof code != "string") continue;
+			let path = pathOf(code);
+			let record = meta[this.qda.metaKey(path)];
+			let live = record && typeof record == "object" && !record.removed;
+			entries.push({
+				path,
+				color: live ? record.color : null,
+				memo: live && typeof record.memo == "string" ? record.memo : ""
+			});
+		}
+		let pinned = Array.isArray(data.pinned)
+			? data.pinned.filter(c => typeof c == "string").map(pathOf)
+			: [];
+		await this.importCodebookEntries(entries, { fileName: file.name, pinned });
+	},
+
+	async importCodebookQDC() {
+		if (!this.canImport()) return;
+		let file = await this.openTextFile({
+			title: "Import codebook from REFI-QDA",
+			filterLabel: "REFI-QDA Codebook (*.qdc)",
+			pattern: "*.qdc"
+		});
+		if (!file) return;
+		let entries;
+		try {
+			entries = this.parseQDC(file.text);
+		}
+		catch (e) {
+			Services.prompt.alert(window, "Import codebook", `“${file.name}” can't be read as a REFI-QDA codebook.\n\n${e.message || e}`);
+			return;
+		}
+		await this.importCodebookEntries(entries, { fileName: file.name });
+	},
+
+	// The codes of a REFI-QDA codebook as [{ path, color, memo }]. Nested
+	// <Code> elements become levels ("parent/child"); a "/" inside a name
+	// becomes "-". Codes marked isCodable="false" are only imported when they
+	// have no subcodes (otherwise their subcodes create the level).
+	parseQDC(xml) {
+		let doc = new DOMParser().parseFromString(xml, "application/xml");
+		let root = doc.documentElement;
+		if (!root || root.localName == "parsererror" || doc.getElementsByTagName("parsererror").length) {
+			let error = doc.getElementsByTagName("parsererror")[0];
+			throw new Error("The file isn't valid XML."
+				+ (error ? "\n" + error.textContent.split("\n")[0] : ""));
+		}
+		let codesElement = [...doc.getElementsByTagNameNS("*", "Codes")][0];
+		if (!codesElement) {
+			throw new Error("The file has no <Codes> element.");
+		}
+		let childrenNamed = (el, name) => [...el.children].filter(c => c.localName == name);
+		let entries = [];
+		let walk = (el, parents) => {
+			for (let codeEl of childrenNamed(el, "Code")) {
+				let name = (codeEl.getAttribute("name") || "").replace(/\s+/g, " ").trim()
+					.replace(/\s*\/\s*/g, "-");
+				if (!name) continue;
+				let path = [...parents, name];
+				let subcodes = childrenNamed(codeEl, "Code");
+				let codable = codeEl.getAttribute("isCodable") != "false";
+				if (codable || !subcodes.length) {
+					let description = childrenNamed(codeEl, "Description")[0];
+					entries.push({
+						path: path.join(this.qda.HIERARCHY_SEPARATOR),
+						color: this.qda.normalizeColor(codeEl.getAttribute("color")),
+						memo: description ? description.textContent : ""
+					});
+				}
+				walk(codeEl, path);
+			}
+		};
+		walk(codesElement, []);
+		if (!entries.length) {
+			throw new Error("The file has no codes.");
+		}
+		return entries;
+	},
+
+	// Shows what importing `entries` would change, asks, then merges them into
+	// the codebook. Nothing is deleted; colors and memos that differ from the
+	// library's are only replaced when the user chooses so.
+	async importCodebookEntries(entries, { fileName, pinned = null }) {
+		let plan = this.qda.planCodebookImport(this.libraryID, entries);
+		let library = this.libraryName();
+		let conflicts = plan.colorConflicts + plan.memoConflicts;
+		let restorePins = pinned && pinned.length && !this.qda.pinnedCodes(this.libraryID).length;
+		if (!plan.newCodes && !plan.colorsAdded && !plan.memosAdded && !conflicts && !restorePins) {
+			Services.prompt.alert(window, "Import codebook",
+				`Nothing to import: the ${plan.items.length} code(s) in “${fileName}” are already in the codebook `
+				+ "of this library, with the same colors and memos.");
+			return;
+		}
+		let lines = [
+			`• ${plan.items.length} code(s) in the file`,
+			`• ${plan.newCodes} new code(s) will be added to the codebook`,
+			`• ${plan.colorsAdded} color(s) and ${plan.memosAdded} memo(s) will be added to codes that have none`
+		];
+		if (restorePins) {
+			lines.push(`• the file's pinned codes will fill the quick-code slots (none are pinned here)`);
+		}
+		if (conflicts) {
+			lines.push(`• ${plan.colorConflicts} color(s) and ${plan.memoConflicts} memo(s) in the file `
+				+ "differ from the ones in this library");
+		}
+		let message = `Import the codebook from “${fileName}” into “${library}” (prefix ${this.qda.prefix})?\n\n`
+			+ lines.join("\n")
+			+ "\n\nExisting codes are never deleted or renamed, and no annotation is changed."
+			+ (conflicts
+				? "\n\nKeep mine: keep this library's colors and memos where they differ.\n"
+					+ "Use the file's: replace them with the ones in the file."
+				: "");
+		let prompt = Services.prompt;
+		// Cancel is the second button: the default, and what Esc and closing give
+		let flags = prompt.BUTTON_POS_0 * prompt.BUTTON_TITLE_IS_STRING
+			+ prompt.BUTTON_POS_1 * prompt.BUTTON_TITLE_CANCEL
+			+ prompt.BUTTON_POS_1_DEFAULT;
+		if (conflicts) flags += prompt.BUTTON_POS_2 * prompt.BUTTON_TITLE_IS_STRING;
+		let button = prompt.confirmEx(window, "Import codebook", message, flags,
+			conflicts ? "Import, keep mine" : "Import", null, conflicts ? "Import, use the file's" : null, null, {});
+		if (button != 0 && button != 2) return;
+		let replace = button == 2;
+
+		let stats = this.qda.applyCodebookImport(plan, { replace, pinned: restorePins ? pinned : null });
+		let parts = [`${stats.codes} new code(s)`, `${stats.colors} color(s)`, `${stats.memos} memo(s)`];
+		if (stats.pinned) parts.push(`${stats.pinned} pinned code(s)`);
+		let hidden = stats.codes && this.$("hide-empty").checked ? " New codes have no segments yet: uncheck “Hide codes without segments” to see them." : "";
+		this.setStatus(`Imported from ${fileName}: ${parts.join(", ")}.${hidden}`);
 	}
 };
 

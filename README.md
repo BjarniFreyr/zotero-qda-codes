@@ -5,6 +5,16 @@ In the PDF, EPUB or snapshot reader, codes are the tags that start with `cod:`.
 You apply codes to annotations from the right-click menu, from a horizontal code picker or with keyboard shortcuts,
 and you retrieve the segments for each code in a dedicated panel.
 
+**Version 1.0.0.**
+
+## Features at a glance
+
+- **Coding in the reader:** apply and remove codes from the annotation menu, a horizontal code picker, keyboard shortcuts, pinned quick-code slots (1–9) and in-vivo coding.
+- **Hierarchical codebook:** `cod:theme/subtheme` codes, codes kept even when unused, code colors and memos, all synced through Zotero with a codebook note. Tags stay plain `cod:` tags.
+- **Codes panel:** a code tree with counts, document activation, boolean code queries (OR / AND / NOT), segment search, sorting and filters, inline comment editing, and renaming, merging, moving (drag and drop) and deleting codes across the whole library.
+- **Analysis:** Code × Document (or × Collection) and Code Co-occurrence matrices, with heatmaps or bubbles and drill-down to the segments.
+- **Export and import:** segments as CSV (for Excel or R) or Markdown, matrices as CSV, and the codebook as Markdown (for a methods appendix), JSON (backup) or **REFI-QDA `.qdc`**, the open codebook exchange format of MAXQDA, NVivo, ATLAS.ti and other QDA software. Codebooks can be imported back from JSON or `.qdc`.
+
 > **Who made it:** this plugin was written entirely by **Claude** (Anthropic's AI model, Claude Opus 5.5),
 > working in Claude Code at the request of the repository owner, who defined what it should do, used it on a
 > real library and reported the bugs. All of the code, the packaging script and this README were written by Claude.
@@ -119,9 +129,39 @@ Tabs at the top of the right side of the panel switch between **Segments** (the 
 - **Heatmap / Bubbles:** *Heatmap* shows the numbers on a background that darkens with the count, relative to the largest cell. *Bubbles* draws circles whose area grows with the count, in the code's color (or the accent color); hover a bubble to see its number. Empty cells show only a faint dot.
 - **From a cell to its segments:** click a cell to jump to the Segments tab with exactly those segments: in Code × Document, the code picked and that document activated (in By collection, the collection becomes the scope; for Unfiled, its documents are activated); in Co-occurrence, both codes picked with **All (AND)**. The segment search and the type and color filters are cleared so the list matches the count.
 - **Reading large matrices:** the header row and the code column stay in place while you scroll, and the row and column under the mouse are highlighted.
+- **Export as CSV:** **Export ▾ → Export Code × Document matrix as CSV…** / **Export Co-occurrence matrix as CSV…** saves the same table to a file. See [Export and import](#export-and-import).
 - **Copy table (TSV):** copies the matrix shown as tab-separated values (a header row with the full document, collection or code names, then one row per code with its full path and counts, and the total in Code × Document). It pastes cleanly into Excel, Google Sheets or R (`read.delim("clipboard")`). In the co-occurrence table, the diagonal holds each code's own count.
 
 Outside the panel, the tag selector in the reader sidebar still filters the open document's annotations by code.
+
+### Export and import
+
+The **Export ▾** button in the panel's top toolbar opens a menu in three groups. Each export asks where to save the file, suggesting a name such as `qda-segments-2026-12-21.csv`, and the status line confirms what was written (for example `Exported 42 segment(s) to qda-segments-2026-12-21.csv.`).
+
+**Segments** (available in the Segments tab when segments are listed; when some are selected, only those are exported, otherwise every listed segment, so the code query, search, filters and active documents all count):
+
+- **Export segments as CSV…:** one row per segment with the columns `Document, Author, Year, Collection, Page, Type, Color, DateAdded, Text, Comment, Codes, ZoteroLink`. `Author` lists the work's authors (`Last, First; …`), `Collection` the collections the work is in (separated by `;`), `Codes` the segment's codes as paths (`theme/subtheme; other`), and `ZoteroLink` a `zotero://open-pdf/…?page=…&annotation=…` link that opens the annotation in Zotero (in group libraries, `zotero://open-pdf/groups/<id>/…`; for EPUBs and snapshots, a `zotero://select/…` link to the attachment). The file is UTF-8 with a byte order mark and standard (RFC 4180) quoting, so accented text opens cleanly in Excel and reads directly in R with `read.csv("file.csv", fileEncoding = "UTF-8-BOM")` or `readr::read_csv("file.csv")`.
+- **Export segments as Markdown…:** a report headed by the query, the date, the scope and the number of segments. Segments are grouped by document (in one date-ordered list when sorting by *Newest* or *Oldest first*), each with its page, an **Open in Zotero** link, the quoted text, the comment and the codes.
+
+**Matrices** (available when the current scope has coded segments, from any tab):
+
+- **Export Code × Document matrix as CSV…** (or **Code × Collection**, following the tab's *By document* / *By collection* switch) and **Export Co-occurrence matrix as CSV…** (following *All active codes* / *Selected codes only*). The rows, columns and totals are those of the matrix tabs: the codes shown in the code tree (as full paths), the active documents, and **Include subcodes**.
+
+**Codebook** (the current library and code prefix):
+
+- **Export codebook as Markdown…:** ready for a methodological appendix: the library, the prefix, the date and the number of codes, an overview table with every code, its segment counts in the current scope (direct and with subcodes), color and whether it has a memo, then one section per code with its full memo or definition.
+- **Export codebook as JSON…:** a complete backup of the codebook (`qdaCodesExport`, `prefix`, `exportedAt`, `codes`, `meta` with colors and memos, `pinned`).
+- **Export codebook as REFI-QDA (.qdc)…:** a REFI-QDA 1.0 codebook (`urn:QDA-XML:codebook:1.0`) with the code hierarchy as nested codes, their colors and their memos as descriptions. Levels that are not codes themselves (for example `theme` when only `theme/subtheme` exists) are exported as non-codable codes.
+- **Import codebook from JSON…** and **Import codebook from REFI-QDA (.qdc)…** (not in read-only libraries): read a codebook and add it to this library's. Codes take this library's prefix and spacing, and match existing codes regardless of case and spacing. In a `.qdc` file, nested codes become levels (`parent/child`), and a `/` inside a code's name becomes `-`. Before anything changes, a dialog shows how many codes, colors and memos will be added. Nothing is ever deleted or renamed and no annotation changes. When colors or memos in the file differ from the library's, you choose **Import, keep mine** or **Import, use the file's**. A JSON backup also restores the pinned codes when none are pinned in the library. Imported codes join the codebook (and the sync note) right away, without segments until you apply them.
+
+#### Working with MAXQDA, NVivo and ATLAS.ti (REFI-QDA)
+
+REFI-QDA is the open exchange standard supported by the main QDA programs. A `.qdc` file carries a codebook only (codes, hierarchy, colors and descriptions), not documents or coded segments.
+
+- **From QDA Codes to another program:** export the codebook as `.qdc`, then import it there with that program's REFI-QDA codebook import. Use the CSV exports to take the coded segments themselves to R, Excel or other tools.
+- **From another program to Zotero:** export its codebook as REFI-QDA (`.qdc`) and use **Import codebook from REFI-QDA (.qdc)…** in the panel. The codes appear in the code tree, the code picker and the annotation menu, ready to apply.
+
+Menu names differ between versions of each program; look for "REFI-QDA" or "codebook exchange".
 
 ## Settings
 
@@ -145,7 +185,7 @@ The same values, plus the saved data, are in **Settings → Advanced → Config 
 - `src/bootstrap.js`: plugin entry point (Zotero 7 bootstrap API).
 - `src/qda-codes.js`: codes, codebook, recent and pinned codes, code colors and memos, the codebook sync note, context menu and shortcuts.
 - `src/palette.js`, `src/content/palette.css`: the horizontal code picker.
-- `src/content/panel.*`: the codes panel window.
+- `src/content/panel.*`: the codes panel window, with the matrices and the exports and imports.
 - `src/prefs.xhtml`: the plugin's section in Zotero's settings.
 - `build.ps1`: packages `src/` into an `.xpi`.
 

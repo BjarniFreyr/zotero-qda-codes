@@ -55,6 +55,21 @@ window {
 	text-align: right;
 }
 
+#toolbar button {
+	margin: 0;
+	white-space: nowrap;
+}
+
+/* Export ▾ sits close to Reload */
+#export-button {
+	margin-right: -8px;
+}
+
+/* Group headings in the Export / Import menu */
+#export-menu .menu-caption {
+	font-weight: 600;
+}
+
 #split {
 	display: flex;
 	flex: 1;

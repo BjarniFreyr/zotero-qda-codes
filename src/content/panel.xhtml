@@ -15,6 +15,7 @@
 			<html:span class="field-label">Scope</html:span>
 			<menulist id="scope-select"><menupopup/></menulist>
 			<html:span id="summary"></html:span>
+			<html:button id="export-button" title="Export segments, matrices or the codebook (CSV, Markdown, JSON, REFI-QDA), or import a codebook">Export ▾</html:button>
 			<html:button id="refresh-button" title="Reload">↻ Reload</html:button>
 		</html:header>
 		<html:main id="split">
@@ -135,6 +136,23 @@
 	<popupset>
 		<menupopup id="segment-menu"/>
 		<menupopup id="code-menu"/>
+		<menupopup id="export-menu">
+			<menuitem id="export-segments-caption" class="menu-caption" label="Segments" disabled="true"/>
+			<menuitem id="export-segments-csv" label="Export segments as CSV…"/>
+			<menuitem id="export-segments-md" label="Export segments as Markdown…"/>
+			<menuseparator/>
+			<menuitem id="export-matrices-caption" class="menu-caption" label="Matrices" disabled="true"/>
+			<menuitem id="export-docmatrix-csv" label="Export Code × Document matrix as CSV…"/>
+			<menuitem id="export-cooc-csv" label="Export Co-occurrence matrix as CSV…"/>
+			<menuseparator/>
+			<menuitem id="export-codebook-caption" class="menu-caption" label="Codebook" disabled="true"/>
+			<menuitem id="export-codebook-md" label="Export codebook as Markdown…"/>
+			<menuitem id="export-codebook-json" label="Export codebook as JSON…"/>
+			<menuitem id="export-codebook-qdc" label="Export codebook as REFI-QDA (.qdc)…"/>
+			<menuseparator/>
+			<menuitem id="import-codebook-json" label="Import codebook from JSON…"/>
+			<menuitem id="import-codebook-qdc" label="Import codebook from REFI-QDA (.qdc)…"/>
+		</menupopup>
 	</popupset>
 	<script src="chrome://qdacodes/content/panel.js"/>
 </window>

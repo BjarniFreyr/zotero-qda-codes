@@ -1490,6 +1490,116 @@ QDACodes = {
 		}
 	},
 
+	// ---------- Codebook import ----------
+
+	// What importing `entries` ([{ path, color, memo }], levels joined by "/")
+	// into a library's codebook would change. Codes get the library's prefix
+	// and spacing (makeCode), and match existing codes regardless of case and
+	// spacing. For each code, `colorAction` / `memoAction` is "add" (the code
+	// has none yet), "conflict" (it has a different one) or null (nothing to do).
+	planCodebookImport(libraryID, entries) {
+		let byKey = new Map();
+		for (let entry of entries) {
+			let code = this.makeCode(libraryID, entry.path);
+			if (!code) continue;
+			let key = this.codeKey(code);
+			let color = this.normalizeColor(entry.color);
+			let memo = String(entry.memo || "").replace(/\r\n?/g, "\n").trim();
+			let item = byKey.get(key);
+			if (item) {
+				// The same code twice in the file: the first color and memo win
+				item.color = item.color || color;
+				item.memo = item.memo || memo;
+				continue;
+			}
+			byKey.set(key, { code, key, color, memo });
+		}
+		let existing = new Set(this.allCodes(libraryID).map(c => this.codeKey(c)));
+		let plan = {
+			libraryID,
+			items: [...byKey.values()],
+			newCodes: 0,
+			colorsAdded: 0,
+			colorConflicts: 0,
+			memosAdded: 0,
+			memoConflicts: 0
+		};
+		for (let item of plan.items) {
+			item.isNew = !existing.has(item.key);
+			let current = this.getCodeMeta(libraryID, item.key);
+			item.colorAction = !item.color || item.color == current.color ? null
+				: current.color ? "conflict" : "add";
+			item.memoAction = !item.memo || item.memo == current.memo.trim() ? null
+				: current.memo ? "conflict" : "add";
+			if (item.isNew) plan.newCodes++;
+			if (item.colorAction == "add") plan.colorsAdded++;
+			if (item.colorAction == "conflict") plan.colorConflicts++;
+			if (item.memoAction == "add") plan.memosAdded++;
+			if (item.memoAction == "conflict") plan.memoConflicts++;
+		}
+		return plan;
+	},
+
+	// Applies a plan from planCodebookImport(): adds the new codes to the
+	// codebook and the colors and memos to codes without them, and with
+	// `replace` also overwrites differing ones. Existing codes are never
+	// removed and annotations are not touched. `pinned` (paths) restores the
+	// quick-code slots, only when the library has none pinned. Everything is
+	// saved once, with one sync note update and one panel refresh. Returns
+	// { codes, colors, memos, pinned }: how many of each changed.
+	applyCodebookImport(plan, { replace = false, pinned = null } = {}) {
+		let libraryID = plan.libraryID;
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) {
+			throw new Error("This library is read-only.");
+		}
+		let stats = { codes: 0, colors: 0, memos: 0, pinned: 0 };
+		let known = new Set(this.allCodes(libraryID).map(c => this.codeKey(c)));
+		let newCodes = plan.items.filter(i => i.isNew && !known.has(i.key)).map(i => i.code);
+		if (newCodes.length) {
+			this.rememberCodes(libraryID, newCodes);
+			stats.codes = newCodes.length;
+		}
+		let meta = this.libraryMeta(libraryID);
+		for (let item of plan.items) {
+			let setColor = item.colorAction == "add" || (replace && item.colorAction == "conflict");
+			let setMemo = item.memoAction == "add" || (replace && item.memoAction == "conflict");
+			if (!setColor && !setMemo) continue;
+			let current = this.getCodeMeta(libraryID, item.key);
+			meta.set(item.key, {
+				color: setColor ? item.color : current.color,
+				memo: setMemo ? item.memo : current.memo,
+				updatedAt: this.metaTime(meta.get(item.key))
+			});
+			if (setColor) stats.colors++;
+			if (setMemo) stats.memos++;
+		}
+		if (stats.colors || stats.memos) {
+			this.saveCodeMeta();
+		}
+		if (pinned && pinned.length && !this.pinnedCodes(libraryID).length) {
+			let existing = this.allCodes(libraryID);
+			let codes = [];
+			for (let path of pinned) {
+				let key = this.metaKey(path);
+				let code = existing.find(c => this.codeKey(c) == key);
+				if (code && !codes.includes(code)) codes.push(code);
+			}
+			codes = codes.slice(0, this.MAX_PINNED);
+			if (codes.length) {
+				this.pinned.set(libraryID, codes);
+				this.savePinned();
+				this.notifyPinsChanged(libraryID);
+				stats.pinned = codes.length;
+			}
+		}
+		if (stats.codes || stats.colors || stats.memos) {
+			this.scheduleSyncNote(libraryID);
+			this.notifyCodeMetaChanged(libraryID);
+		}
+		return stats;
+	},
+
 	// ---------- Codebook sync note ----------
 
 	// The codebook (with unused codes) and the code metadata of each editable
