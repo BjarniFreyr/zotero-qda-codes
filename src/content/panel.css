@@ -611,3 +611,231 @@ panel.qdacodes-palette {
 	margin-top: 16px;
 	font-size: 12px;
 }
+
+/* ---------- Code colors and memos ---------- */
+
+.code-dot {
+	flex: none;
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.chip .code-dot {
+	margin-right: 4px;
+	vertical-align: middle;
+	position: relative;
+	top: -1px;
+}
+
+.memo-icon {
+	flex: none;
+	padding: 0 3px;
+	border-radius: 3px;
+	color: var(--fg-muted);
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.memo-icon:hover {
+	color: var(--accent);
+	background: var(--chip-bg);
+}
+
+#code-memo-bar {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin-top: 6px;
+	padding: 5px 8px;
+	border-left: 3px solid var(--accent);
+	border-radius: 3px;
+	background: var(--bg-alt);
+	font-size: 12px;
+}
+
+#code-memo-bar[hidden] {
+	display: none;
+}
+
+#code-memo-bar.empty {
+	padding: 0;
+	border: none;
+	background: none;
+}
+
+#code-memo-bar .code-dot {
+	margin-top: 4px;
+}
+
+.memo-bar-icon {
+	flex: none;
+	color: var(--fg-muted);
+}
+
+.memo-bar-text {
+	flex: 1;
+	min-width: 0;
+	white-space: pre-wrap;
+	line-height: 1.4;
+	max-height: 4.2em;
+	overflow: hidden;
+	user-select: text;
+}
+
+#code-memo-bar .link-button {
+	flex: none;
+	font-size: 12px;
+}
+
+/* Memo & color editor */
+.modal-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 10;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: light-dark(rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.5));
+}
+
+.modal-backdrop[hidden] {
+	display: none;
+}
+
+.modal {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	width: min(560px, 90vw);
+	padding: 14px 16px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg);
+	box-shadow: 0 8px 30px rgba(0, 0, 0, 0.3);
+}
+
+.modal h3 {
+	margin: 0;
+	font-size: 14px;
+}
+
+.modal-code {
+	color: var(--accent);
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
+.modal-label {
+	margin-top: 6px;
+	color: var(--fg-muted);
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.swatch-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.meta-swatch {
+	width: 20px;
+	height: 20px;
+	margin: 0;
+	padding: 0;
+	border: 1px solid var(--border);
+	border-radius: 50%;
+	cursor: pointer;
+}
+
+/* "No color": a struck-through circle */
+.meta-swatch.none {
+	background: linear-gradient(135deg, transparent 45%, var(--danger) 45%, var(--danger) 55%, transparent 55%), var(--bg);
+}
+
+.meta-swatch.active {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+.meta-swatch:disabled {
+	cursor: default;
+}
+
+#meta-editor-memo,
+.comment-editor-input {
+	box-sizing: border-box;
+	width: 100%;
+	padding: 6px 8px;
+	border: 1px solid var(--border);
+	border-radius: 4px;
+	background: var(--bg);
+	color: var(--fg);
+	font: inherit;
+	line-height: 1.4;
+	resize: vertical;
+}
+
+#meta-editor-memo:focus,
+.comment-editor-input:focus {
+	outline: 2px solid var(--accent);
+	outline-offset: -1px;
+}
+
+.editor-buttons {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 6px;
+}
+
+.editor-hint {
+	flex: 1;
+	color: var(--fg-muted);
+	font-size: 11px;
+}
+
+.editor-buttons button[hidden] {
+	display: none;
+}
+
+button.primary {
+	font-weight: 600;
+}
+
+/* ---------- Inline comment editing ---------- */
+
+/* Shown when the card is hovered */
+.comment-action {
+	flex: none;
+	margin-left: auto;
+	padding: 0 6px;
+	border: 1px solid transparent;
+	border-radius: 3px;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+	opacity: 0;
+}
+
+.segment:hover .comment-action,
+.comment-action:focus-visible {
+	opacity: 1;
+}
+
+.comment-action:hover {
+	border-color: var(--border);
+	background: var(--bg);
+}
+
+.comment-editor {
+	margin-top: 6px;
+	cursor: auto;
+}

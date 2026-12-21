@@ -266,3 +266,23 @@ panel.qdacodes-palette {
 .qp-link:hover {
 	text-decoration: underline;
 }
+
+/* Code color */
+.qp-dot {
+	flex: none;
+	display: inline-block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+}
+
+.qp-row .qp-dot {
+	margin: 0 2px;
+}
+
+.qp-chip .qp-dot {
+	margin-right: 5px;
+	vertical-align: middle;
+	position: relative;
+	top: -1px;
+}

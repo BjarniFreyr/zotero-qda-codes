@@ -37,6 +37,7 @@ A floating panel that grows sideways instead of downwards:
 - **Recent:** the last codes applied appear as buttons at the top.
 - **Search:** type part of a name to search all levels, ignoring accents. ↑↓ choose a result and Enter applies or removes it. Esc clears the search.
 - **Create a code:** if what you typed isn't an existing code, the last row offers "Create code … and apply it". Use `/` to create subcodes (`theme/subtheme`). New codes follow the library's convention, with or without a space after `cod:`.
+- **Colors:** codes that have a color show a small dot in their color, in the columns, the search results and the recent codes.
 - **Footer:** a link to the panel and, when there are any, "Forget N unused", which removes codes that no annotation uses from the codebook.
 
 When several annotations are selected in the sidebar, everything applies to all of them.
@@ -51,6 +52,10 @@ On macOS, use ⌘ instead of Ctrl. The shortcuts work in reader tabs and in read
 ### Codebook
 
 The plugin remembers codes even after no annotation uses them anymore, as QDA software does.
+
+Each code can also have a **color** and a **memo** (its definition, inclusion and exclusion criteria, examples or analytical notes); see the Codes panel below. They are stored apart from the tags, which stay plain `cod:` tags: Zotero's tag selector, Zotero Sync and other tools that read `cod:` tags see no difference. Colors and memos follow their code when it is renamed or merged (when two codes with memos are merged, both memos are kept, separated by `---`), and go away when it is deleted.
+
+**Syncing the codebook:** tags sync with Zotero by themselves, but the codebook (codes that no annotation uses yet), code colors and memos would otherwise stay on one computer. So, by default, the plugin keeps them in a note titled **“QDA Codes — Codebook (do not delete)”** in each editable library where you code, tagged `_qda-codes-codebook`. The note syncs like any other item, and each computer merges it with its own data: codes from both sides are kept, and for a code's color and memo the latest change wins. The note lists the codes and memos in readable form, followed by the data the plugin uses. Don't edit it: change codes in the Codes panel. The note is only created after you change something (never in read-only libraries), and you can turn this off in the settings.
 
 Only annotations stored in Zotero are supported. Annotations embedded in the PDF file that were never imported are left out. The menu also doesn't appear on other people's annotations in group libraries.
 
@@ -68,6 +73,7 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
   - All annotations are renamed together: if something goes wrong, none of them is changed.
 - **Merging codes:** right-click a code and choose **Merge into…**, then type the full path of an existing code. The annotations of the merged code get the target code instead, and its subcodes move under the target. The panel shows how many annotations change and asks before merging.
 - **Deleting codes:** right-click a code and choose **Delete code…**. The code and its subcodes are removed from every annotation of the library and from the codebook; the annotations themselves are kept. The panel tells you how many subcodes and annotations are affected and asks first. This can't be undone.
+- **Code colors and memos:** right-click a code and choose **Code memo & color…** to open an editor with the code's color (or none) and a multi-line memo for its definition, inclusion and exclusion criteria and analytical notes. Ctrl+Enter saves and Esc cancels. **Set color** in the same menu changes the color in one step. Codes with a color show a dot in the tree and on segment code chips; codes with a memo show ✎ (click it to edit), and their tooltip previews the memo. When one code is picked, its memo appears under the segments title with an **Edit** button, or a **+ Add memo** link when it has none.
 - **Several codes at once (OR / AND):** click a code to see its segments, and **Ctrl+click** (⌘+click on macOS) other codes to pick them too. The **Any (OR)** / **All (AND)** switch above the segments decides how they combine: *Any* lists segments with at least one of the codes (each listed once), *All* only segments that have every one of them.
 - **Excluding codes (NOT):** **Alt+click** (Option+click on macOS) a code, or right-click it and choose **Exclude from query**, to leave its segments out of the list. Excluded codes are struck through in red with a `−`. With only excluded codes, the list shows every coded segment except theirs. Alt+click again or **Stop excluding** brings them back; Ctrl+click moves an excluded code to the picked ones, and a plain click picks one code and clears the exclusions. "Include subcodes" also applies to excluded codes. The title spells the query out, for example `A AND B NOT C`, and **Clear** next to it resets it.
 - **Segments:** on the right, the segments for the chosen codes, grouped by work (author, year and title), with page, text, comment and every code on each segment. Image annotations show a thumbnail of the selected area (Zotero creates it when the document is opened in the reader; until then, the segment shows “[image area]”). "Include subcodes" controls whether segments of child codes are included.
@@ -75,6 +81,7 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
 - **Filtering by type and color:** the type menu shows only highlights, underlines, notes or images. When the listed segments have more than one color, a dot appears for each: click one to show only that color, and click it again to show them all.
 - **Uncoded annotations:** the **Uncoded annotations** entry at the top of the code tree lists the annotations in the current scope (and the active documents, if any) that have no code yet, so you can find what you missed. Select them and right-click to code them right there; coded annotations leave the list. They are only looked up while this view is shown, so the panel opens as fast as before.
 - **Opening a segment:** clicking a segment opens its document in Zotero right at that annotation, and the panel stays in front so you can go through segments one after another. Double-clicking also brings the Zotero window to the front. Clicking a code chip on a segment switches the panel to that code (Ctrl+click adds it).
+- **Editing comments:** hover a segment and click **Edit comment** (or **+ Comment**), or right-click it and choose **Edit comment…**, to edit the annotation's comment (your analytical memo on that passage) right in the card. Ctrl+Enter saves and Esc cancels. This works for annotations you can edit.
 - **Selecting segments:** Ctrl+click picks several segments, Shift+click picks a range, Ctrl+A picks all of them and Esc clears the selection.
 - **Coding from the panel:** right-click the selected segments for a menu with:
   - **Add or remove codes…**, which opens the same code picker as in the reader for those segments;
@@ -87,7 +94,7 @@ Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in 
 
   With no code picked, the search (or the type filter) goes through every coded segment. Ctrl+F jumps to the box and Esc clears it.
 - **Scope:** the entire library, a collection (with subcollections) or an open document.
-- **Copy segments:** copies the segments as plain text, with work, page, comment and codes. When segments are selected, only those are copied. Otherwise every listed segment is copied, so the search and the active documents count.
+- **Copy segments:** copies the segments as plain text, with work, page, comment and codes (if any). When segments are selected, only those are copied. Otherwise every listed segment is copied, so the search and the active documents count.
 - **Create note from segments:** creates a Zotero note titled after the query ("Code: …", "Codes: A AND B NOT C"…) with citations linked to the PDFs, like Zotero's own "Add Note from Annotations". When segments are selected, only those go into the note. It goes into the collection of the current scope or, for the other scopes, to the library root.
 - The panel refreshes by itself when you code or uncode annotations.
 
@@ -99,17 +106,20 @@ Open **Edit → Settings → QDA Codes** (on macOS, **Zotero → Settings**):
 
 - **Code prefix:** which tags count as codes (default `cod:`). It takes effect when you leave the field or press Enter. Existing tags are not renamed, so after a change only tags that start with the new prefix appear as codes. The codebook and recent codes for each prefix are kept, so switching back brings them back.
 - **Shortcut letters:** the letters of the Ctrl+Shift+D (reapply last code) and Ctrl+Shift+E (open the code picker) shortcuts.
+- **Sync codebook (unused codes, colors and memos) in a Zotero note:** on by default. See [Codebook](#codebook). When off, the codebook, colors and memos are kept only on this computer, and an existing note is left as it is.
 
 The same values, plus the saved data, are in **Settings → Advanced → Config Editor**:
 
 - `extensions.qdacodes.prefix`, `extensions.qdacodes.repeatKey`, `extensions.qdacodes.paletteKey`: the settings above.
 - `extensions.qdacodes.codebook`: the saved codebook, as JSON.
 - `extensions.qdacodes.recent`: recent codes, as JSON.
+- `extensions.qdacodes.codeMeta`: code colors and memos, as JSON.
+- `extensions.qdacodes.syncCodebookNote`: the sync setting above.
 
 ## Project layout
 
 - `src/bootstrap.js`: plugin entry point (Zotero 7 bootstrap API).
-- `src/qda-codes.js`: codes, codebook, recent codes, context menu and shortcuts.
+- `src/qda-codes.js`: codes, codebook, recent codes, code colors and memos, the codebook sync note, context menu and shortcuts.
 - `src/palette.js`, `src/content/palette.css`: the horizontal code picker.
 - `src/content/panel.*`: the codes panel window.
 - `src/prefs.xhtml`: the plugin's section in Zotero's settings.

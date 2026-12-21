@@ -152,11 +152,23 @@ Object.assign(QDACodes, {
 		box.append(h("span", "qp-recent-label", "Recent"));
 		for (let code of recent) {
 			let status = this.codeState(code, state.items);
-			let chip = h("button", "qp-chip qp-" + status, this.codePathLabel(code));
+			let chip = h("button", "qp-chip qp-" + status);
+			let dot = this.paletteDot(state, code);
+			if (dot) chip.append(dot);
+			chip.append(this.codePathLabel(code));
 			chip.setAttribute("title", status == "all" ? "Click to remove" : "Click to apply");
 			chip.addEventListener("click", () => this.paletteToggle(state, code));
 			box.append(chip);
 		}
+	},
+
+	// A dot in the code's color, or null when it has none
+	paletteDot(state, code) {
+		let color = this.getCodeMeta(state.libraryID, code).color;
+		if (!color) return null;
+		let dot = state.h("span", "qp-dot");
+		dot.style.backgroundColor = color;
+		return dot;
 	},
 
 	renderPaletteBody(state) {
@@ -185,6 +197,8 @@ Object.assign(QDACodes, {
 			});
 		}
 		row.append(check);
+		let dot = code ? this.paletteDot(state, code) : null;
+		if (dot) row.append(dot);
 		if (path) {
 			row.append(h("span", "qp-path", path));
 		}

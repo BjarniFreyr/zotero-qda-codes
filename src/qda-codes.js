@@ -8,6 +8,8 @@ QDACodes = {
 	PREF_RECENT: "extensions.qdacodes.recent",
 	PREF_REPEAT_KEY: "extensions.qdacodes.repeatKey",
 	PREF_PALETTE_KEY: "extensions.qdacodes.paletteKey",
+	PREF_CODE_META: "extensions.qdacodes.codeMeta",
+	PREF_SYNC_NOTE: "extensions.qdacodes.syncCodebookNote",
 	DEFAULT_PREFIX: "cod:",
 	DEFAULT_REPEAT_KEY: "D",
 	DEFAULT_PALETTE_KEY: "E",
@@ -17,6 +19,24 @@ QDACodes = {
 	PANEL_URL: "chrome://qdacodes/content/panel.xhtml",
 	PANEL_WINDOW_TYPE: "qdacodes:panel",
 	MENU_ID: "qdacodes-tools-open-panel",
+	// Tag of the note that stores the codebook, so it syncs (not a code: no prefix)
+	SYNC_NOTE_TAG: "_qda-codes-codebook",
+	SYNC_NOTE_DELAY: 1500,
+	MEMO_SEPARATOR: "\n\n---\n\n",
+	// Code colors: mid-tone, so they read on light and dark backgrounds
+	CODE_COLORS: [
+		{ value: "#e5484d", name: "Red" },
+		{ value: "#f76b15", name: "Orange" },
+		{ value: "#e8a317", name: "Amber" },
+		{ value: "#30a46c", name: "Green" },
+		{ value: "#12a594", name: "Teal" },
+		{ value: "#3b82f6", name: "Blue" },
+		{ value: "#6366f1", name: "Indigo" },
+		{ value: "#a855f7", name: "Purple" },
+		{ value: "#ec4899", name: "Pink" },
+		{ value: "#64748b", name: "Slate" },
+		{ value: "#9a6b4b", name: "Brown" }
+	],
 
 	id: null,
 	prefix: "cod:",
@@ -26,6 +46,14 @@ QDACodes = {
 	codebook: new Map(),
 	// libraryID -> most recently applied codes (first one is the latest)
 	recent: new Map(),
+	// libraryID -> Map of codeKey -> { color, memo, updatedAt } (plus `removed`
+	// for deleted codes, so the deletion wins over older copies when syncing)
+	codeMeta: new Map(),
+	_syncTimers: new Map(), // libraryID -> pending sync note save
+	_syncBusy: new Set(), // libraries whose sync note is being saved
+	_syncNoteSeen: new Map(), // sync note itemID -> HTML last written or merged
+	_syncNoteIDs: new Set(),
+	_savingSyncNote: 0,
 	READER_WINDOW_TYPE: "zotero:reader",
 	notifierID: null,
 	refreshTimer: null,
@@ -43,6 +71,7 @@ QDACodes = {
 		this.prefix = this.readPrefix();
 		this.loadCodebook();
 		this.loadRecent();
+		this.loadCodeMeta();
 
 		// The prefix can be changed in Edit → Settings → QDA Codes
 		// (debounced, in case the pref is changed several times in a row)
@@ -55,6 +84,12 @@ QDACodes = {
 					this.onPrefixChanged();
 				}, 1000);
 			},
+			true
+		);
+
+		this._syncPrefObserver = Zotero.Prefs.registerObserver(
+			this.PREF_SYNC_NOTE,
+			() => this.onSyncPrefChanged(),
 			true
 		);
 
@@ -81,7 +116,7 @@ QDACodes = {
 
 		this.notifierID = Zotero.Notifier.registerObserver(
 			{ notify: (event, type, ids, extraData) => this.onNotify(event, type, ids, extraData) },
-			["item-tag", "tag"],
+			["item-tag", "tag", "item"],
 			"qdaCodes"
 		);
 
@@ -101,6 +136,10 @@ QDACodes = {
 		if (this._prefixTimer) {
 			clearTimeout(this._prefixTimer);
 		}
+		if (this._syncPrefObserver) {
+			Zotero.Prefs.unregisterObserver(this._syncPrefObserver);
+		}
+		this.clearSyncTimers();
 		if (this._onContextMenu) {
 			Zotero.Reader.unregisterEventListener("createAnnotationContextMenu", this._onContextMenu);
 		}
@@ -362,6 +401,7 @@ QDACodes = {
 		defaults.setStringPref(this.PREF_PREFIX, this.DEFAULT_PREFIX);
 		defaults.setStringPref(this.PREF_REPEAT_KEY, this.DEFAULT_REPEAT_KEY);
 		defaults.setStringPref(this.PREF_PALETTE_KEY, this.DEFAULT_PALETTE_KEY);
+		defaults.setBoolPref(this.PREF_SYNC_NOTE, true);
 	},
 
 	readPrefix() {
@@ -379,6 +419,10 @@ QDACodes = {
 		this.used = new Map();
 		this.loadCodebook();
 		this.loadRecent();
+		this.loadCodeMeta();
+		// Merge the sync notes again, for the new prefix's part of them
+		this._syncNoteSeen = new Map();
+		this.clearSyncTimers();
 		this.refreshAll().then(() => {
 			for (let win of Services.wm.getEnumerator(this.PANEL_WINDOW_TYPE)) {
 				win.QDAPanel?.reload();
@@ -463,15 +507,30 @@ QDACodes = {
 			this.codebook.set(libraryID, new Set());
 		}
 		let book = this.codebook.get(libraryID);
+		let meta = this.libraryMeta(libraryID);
 		let changed = false;
+		let metaChanged = false;
 		for (let code of codes) {
 			if (!book.has(code)) {
 				book.add(code);
 				changed = true;
 			}
+			// A code that exists again is no longer deleted
+			let key = this.codeKey(code);
+			let record = meta.get(key);
+			if (record && record.removed) {
+				meta.set(key, { color: null, memo: "", updatedAt: this.metaTime(record) });
+				metaChanged = true;
+			}
 		}
 		if (changed) {
 			this.saveCodebook();
+		}
+		if (metaChanged) {
+			this.saveCodeMeta();
+		}
+		if (changed || metaChanged) {
+			this.scheduleSyncNote(libraryID);
 		}
 	},
 
@@ -608,6 +667,8 @@ QDACodes = {
 				this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
 				this.saveRecent();
 			}
+			this.moveCodeMeta(libraryID, renames);
+			this.scheduleSyncNote(libraryID);
 		}
 		finally {
 			// One refresh for the whole batch, instead of one per notification
@@ -695,6 +756,13 @@ QDACodes = {
 				this.recent.set(libraryID, recent.filter(c => !deleted.has(c)));
 				this.saveRecent();
 			}
+			// Their memos and colors go too (unless another variant of the code,
+			// differing only in case or spacing, is left)
+			let remaining = new Set(this.allCodes(libraryID)
+				.filter(c => !deleted.has(c))
+				.map(c => this.codeKey(c)));
+			this.markMetaRemoved(libraryID, codes.map(c => this.codeKey(c)).filter(k => !remaining.has(k)));
+			this.scheduleSyncNote(libraryID);
 		}
 		finally {
 			// One refresh for the whole batch, instead of one per notification
@@ -724,6 +792,12 @@ QDACodes = {
 		let used = new Set(tags.map(t => t.tag).filter(t => this.isCode(t)));
 		this.used.set(libraryID, used);
 		this.rememberCodes(libraryID, used);
+		try {
+			await this.readSyncNotes(libraryID);
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
 	},
 
 	async refreshAll() {
@@ -738,6 +812,10 @@ QDACodes = {
 	},
 
 	onNotify(event, type, ids, extraData) {
+		if (type == "item") {
+			this.onItemNotify(event, ids, extraData);
+			return;
+		}
 		let libraries = new Set();
 		for (let id of ids) {
 			let data = extraData && extraData[id];
@@ -994,5 +1072,541 @@ QDACodes = {
 			book.delete(code);
 		}
 		this.saveCodebook();
+		let remaining = new Set(this.allCodes(libraryID).map(c => this.codeKey(c)));
+		this.markMetaRemoved(libraryID, unused.map(c => this.codeKey(c)).filter(k => !remaining.has(k)));
+		this.scheduleSyncNote(libraryID);
+	},
+
+	// ---------- Code metadata: colors and memos ----------
+
+	// Metadata lives apart from the tags, which are never changed: it is keyed
+	// by codeKey(), so it is shared by the variants of a code that only differ
+	// in case or spacing. The pref holds { "<prefix>": { "<libraryID>": { key:
+	// record } } }, so the metadata of other prefixes is kept.
+
+	prefixKey() {
+		return this.prefix.toLowerCase();
+	},
+
+	// The metadata key of a code (its tag name) or of a path ("theme/sub")
+	metaKey(codeOrKey) {
+		let value = String(codeOrKey || "");
+		if (this.isCode(value)) return this.codeKey(value);
+		return value.split(this.HIERARCHY_SEPARATOR).map(p => p.trim()).filter(Boolean)
+			.join("/").toLowerCase();
+	},
+
+	normalizeColor(color) {
+		return typeof color == "string" && /^#[0-9a-f]{6}$/i.test(color) ? color.toLowerCase() : null;
+	},
+
+	colorName(color) {
+		let entry = this.CODE_COLORS.find(c => c.value == color);
+		return entry ? entry.name : color;
+	},
+
+	normalizeMeta(record) {
+		if (!record || typeof record != "object") return null;
+		let result = {
+			color: this.normalizeColor(record.color),
+			memo: typeof record.memo == "string" ? record.memo : "",
+			updatedAt: Number(record.updatedAt) || 0
+		};
+		if (record.removed) {
+			result.color = null;
+			result.memo = "";
+			result.removed = true;
+		}
+		return result;
+	},
+
+	serializeMeta(record) {
+		let data = {};
+		if (record.color) data.color = record.color;
+		if (record.memo) data.memo = record.memo;
+		data.updatedAt = record.updatedAt;
+		if (record.removed) data.removed = true;
+		return data;
+	},
+
+	// A timestamp newer than `record`'s, so the latest change always wins
+	metaTime(record) {
+		return Math.max(Date.now(), ((record && record.updatedAt) || 0) + 1);
+	},
+
+	libraryMeta(libraryID) {
+		if (!this.codeMeta.has(libraryID)) {
+			this.codeMeta.set(libraryID, new Map());
+		}
+		return this.codeMeta.get(libraryID);
+	},
+
+	readMetaPref() {
+		try {
+			let json = Zotero.Prefs.get(this.PREF_CODE_META, true);
+			let data = json ? JSON.parse(json) : {};
+			return data && typeof data == "object" ? data : {};
+		}
+		catch (e) {
+			Zotero.logError(e);
+			return {};
+		}
+	},
+
+	loadCodeMeta() {
+		this.codeMeta = new Map();
+		let section = this.readMetaPref()[this.prefixKey()] || {};
+		for (let [libraryID, entries] of Object.entries(section)) {
+			let map = new Map();
+			for (let [key, value] of Object.entries(entries || {})) {
+				let record = this.normalizeMeta(value);
+				if (record && key) map.set(key, record);
+			}
+			this.codeMeta.set(parseInt(libraryID), map);
+		}
+	},
+
+	saveCodeMeta() {
+		let data = this.readMetaPref();
+		let section = {};
+		for (let [libraryID, map] of this.codeMeta) {
+			if (!map.size) continue;
+			section[libraryID] = {};
+			for (let [key, record] of map) {
+				section[libraryID][key] = this.serializeMeta(record);
+			}
+		}
+		if (Object.keys(section).length) {
+			data[this.prefixKey()] = section;
+		}
+		else {
+			delete data[this.prefixKey()];
+		}
+		Zotero.Prefs.set(this.PREF_CODE_META, JSON.stringify(data), true);
+	},
+
+	// { color, memo, updatedAt } of a code, or the defaults when it has none
+	getCodeMeta(libraryID, codeOrKey) {
+		let record = this.codeMeta.get(libraryID)?.get(this.metaKey(codeOrKey));
+		if (!record || record.removed) {
+			return { color: null, memo: "", updatedAt: 0 };
+		}
+		return { color: record.color, memo: record.memo, updatedAt: record.updatedAt };
+	},
+
+	// Changes a code's color and/or memo (leave one undefined to keep it)
+	setCodeMeta(libraryID, codeOrKey, { color, memo } = {}) {
+		let key = this.metaKey(codeOrKey);
+		if (!key) return null;
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) {
+			throw new Error("This library is read-only.");
+		}
+		let current = this.getCodeMeta(libraryID, key);
+		let next = {
+			color: color === undefined ? current.color : this.normalizeColor(color),
+			memo: memo === undefined ? current.memo : String(memo || "").replace(/\r\n?/g, "\n").trim()
+		};
+		if (next.color == current.color && next.memo == current.memo) {
+			return current;
+		}
+		let meta = this.libraryMeta(libraryID);
+		next.updatedAt = this.metaTime(meta.get(key));
+		meta.set(key, next);
+		this.saveCodeMeta();
+		this.scheduleSyncNote(libraryID);
+		this.notifyCodeMetaChanged(libraryID);
+		return { ...next };
+	},
+
+	// Marks the metadata of deleted codes as removed. The record stays (empty),
+	// so the deletion also reaches other computers through the sync note.
+	markMetaRemoved(libraryID, keys) {
+		keys = [...new Set(keys)].filter(Boolean);
+		if (!keys.length) return;
+		let meta = this.libraryMeta(libraryID);
+		for (let key of keys) {
+			meta.set(key, { color: null, memo: "", updatedAt: this.metaTime(meta.get(key)), removed: true });
+		}
+		this.saveCodeMeta();
+	},
+
+	// The metadata of a code merged into another one: the target's color wins
+	// (else the source's), and both memos are kept
+	mergeMetaRecords(target, source) {
+		if (!source || (!source.color && !source.memo)) return target;
+		if (!target) return { color: source.color, memo: source.memo };
+		let memo = target.memo && source.memo && target.memo != source.memo
+			? target.memo + this.MEMO_SEPARATOR + source.memo
+			: target.memo || source.memo;
+		return { color: target.color || source.color, memo };
+	},
+
+	// Moves the metadata along with renamed (or merged) codes. Computed from a
+	// snapshot, so chained renames ("a/b" -> "a" while "a/b/b" -> "a/b") don't
+	// mix up the records.
+	moveCodeMeta(libraryID, renames) {
+		let meta = this.libraryMeta(libraryID);
+		let sources = new Map(); // old key -> new key
+		for (let [oldCode, newCode] of renames) {
+			let oldKey = this.codeKey(oldCode);
+			let newKey = this.codeKey(newCode);
+			if (oldKey != newKey && !sources.has(oldKey)) sources.set(oldKey, newKey);
+		}
+		if (!sources.size) return;
+		let live = (key) => {
+			let record = meta.get(key);
+			return record && !record.removed ? record : null;
+		};
+		let results = new Map();
+		for (let [oldKey, newKey] of sources) {
+			let target = results.has(newKey) ? results.get(newKey)
+				: sources.has(newKey) ? null // moved away itself: its old metadata went with it
+				: live(newKey);
+			results.set(newKey, this.mergeMetaRecords(target, live(oldKey)));
+		}
+		let renamed = new Set(renames.map(([oldCode]) => oldCode));
+		let remaining = new Set(this.allCodes(libraryID)
+			.filter(c => !renamed.has(c))
+			.map(c => this.codeKey(c)));
+		for (let oldKey of sources.keys()) {
+			if (!results.has(oldKey) && !remaining.has(oldKey)) {
+				meta.set(oldKey, { color: null, memo: "", updatedAt: this.metaTime(meta.get(oldKey)), removed: true });
+			}
+		}
+		for (let [newKey, record] of results) {
+			meta.set(newKey, {
+				color: (record && record.color) || null,
+				memo: (record && record.memo) || "",
+				updatedAt: this.metaTime(meta.get(newKey))
+			});
+		}
+		this.saveCodeMeta();
+	},
+
+	notifyCodeMetaChanged(libraryID) {
+		for (let win of Services.wm.getEnumerator(this.PANEL_WINDOW_TYPE)) {
+			try {
+				win.QDAPanel?.onCodeMetaChanged(libraryID);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+		}
+	},
+
+	// ---------- Codebook sync note ----------
+
+	// The codebook (with unused codes) and the code metadata of each editable
+	// library are also kept in a standalone note tagged SYNC_NOTE_TAG, so they
+	// travel with Zotero Sync. The note is written (debounced) only after a
+	// change, and merged back whenever its content changes: codes are united,
+	// and for each metadata record the newer one wins.
+
+	syncEnabled() {
+		return Zotero.Prefs.get(this.PREF_SYNC_NOTE, true) !== false;
+	},
+
+	onSyncPrefChanged() {
+		this.clearSyncTimers();
+		if (this.syncEnabled()) {
+			this._syncNoteSeen = new Map();
+			this.refreshAll().catch(e => Zotero.logError(e));
+		}
+	},
+
+	clearSyncTimers() {
+		for (let timer of this._syncTimers.values()) {
+			clearTimeout(timer);
+		}
+		this._syncTimers.clear();
+	},
+
+	scheduleSyncNote(libraryID) {
+		if (!this.syncEnabled()) return;
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) return;
+		if (this._syncTimers.has(libraryID)) {
+			clearTimeout(this._syncTimers.get(libraryID));
+		}
+		this._syncTimers.set(libraryID, setTimeout(() => {
+			this._syncTimers.delete(libraryID);
+			this.saveSyncNote(libraryID).catch(e => Zotero.logError(e));
+		}, this.SYNC_NOTE_DELAY));
+	},
+
+	isSyncNote(item) {
+		try {
+			return item.isNote() && item.hasTag(this.SYNC_NOTE_TAG);
+		}
+		catch (e) {
+			return false;
+		}
+	},
+
+	// The library's sync notes (normally one), oldest first
+	async findSyncNotes(libraryID) {
+		let tagID = Zotero.Tags.getID(this.SYNC_NOTE_TAG);
+		if (!tagID) return [];
+		let ids = Array.from(await Zotero.Tags.getTagItems(libraryID, tagID) || []);
+		if (!ids.length) return [];
+		let items = await Zotero.Items.getAsync(ids);
+		let notes = items.filter(item => item && item.isNote() && !item.deleted);
+		if (notes.length) {
+			await Zotero.Items.loadDataTypes(notes, ["note"]);
+		}
+		notes.sort((a, b) => (a.dateAdded < b.dateAdded ? -1 : a.dateAdded > b.dateAdded ? 1 : a.id - b.id));
+		for (let note of notes) {
+			this._syncNoteIDs.add(note.id);
+		}
+		return notes;
+	},
+
+	escapeHTML(str) {
+		return String(str)
+			.replace(/&/g, "&amp;")
+			.replace(/</g, "&lt;")
+			.replace(/>/g, "&gt;")
+			.replace(/"/g, "&quot;");
+	},
+
+	unescapeHTML(str) {
+		let named = { lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'", nbsp: "\u00a0" };
+		return String(str)
+			.replace(/<br\s*\/?>/gi, "\n")
+			.replace(/<[^>]*>/g, "")
+			.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (match, entity) => {
+				if (entity[0] == "#") {
+					let code = entity[1] == "x" || entity[1] == "X"
+						? parseInt(entity.slice(2), 16)
+						: parseInt(entity.slice(1), 10);
+					return Number.isFinite(code) ? String.fromCodePoint(code) : match;
+				}
+				return named[entity.toLowerCase()] ?? match;
+			});
+	},
+
+	// The data stored in a sync note, or null. Looks first for the marked
+	// <pre>, then (if the note editor dropped the attribute) for any <pre>
+	// holding our JSON.
+	parseSyncNote(html) {
+		let blocks = [];
+		let marked = /<pre\b[^>]*data-qdacodes-store[^>]*>([\s\S]*?)<\/pre>/i.exec(html || "");
+		if (marked) blocks.push(marked[1]);
+		let re = /<pre\b[^>]*>([\s\S]*?)<\/pre>/gi;
+		let match;
+		while ((match = re.exec(html || ""))) {
+			blocks.push(match[1]);
+		}
+		for (let block of blocks) {
+			try {
+				let data = JSON.parse(this.unescapeHTML(block).trim());
+				if (data && typeof data == "object" && data.qdaCodesCodebook) {
+					if (!data.prefixes || typeof data.prefixes != "object") data.prefixes = {};
+					return data;
+				}
+			}
+			catch (e) {}
+		}
+		return null;
+	},
+
+	// The active prefix's part of a sync note, built from this computer's data
+	localSection(libraryID) {
+		let meta = {};
+		let entries = [...(this.codeMeta.get(libraryID) || new Map())]
+			.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+		for (let [key, record] of entries) {
+			meta[key] = this.serializeMeta(record);
+		}
+		return { codes: [...new Set(this.allCodes(libraryID))].sort(), meta };
+	},
+
+	// A section in a fixed form, to compare two of them
+	sectionJSON(section) {
+		section = section || {};
+		let codes = [...new Set((Array.isArray(section.codes) ? section.codes : [])
+			.filter(c => this.isCode(c)))].sort();
+		let meta = {};
+		for (let key of Object.keys(section.meta || {}).sort()) {
+			let record = this.normalizeMeta(section.meta[key]);
+			if (record) meta[key] = this.serializeMeta(record);
+		}
+		return JSON.stringify({ codes, meta });
+	},
+
+	// Merges a section read from a sync note into this computer's data.
+	// Returns true when something changed here.
+	mergeSyncSection(libraryID, section) {
+		let meta = this.libraryMeta(libraryID);
+		let metaChanged = false;
+		for (let [key, value] of Object.entries(section.meta || {})) {
+			let record = this.normalizeMeta(value);
+			if (!record || !key) continue;
+			let current = meta.get(key);
+			if (!current || record.updatedAt > current.updatedAt) {
+				meta.set(key, record);
+				metaChanged = true;
+			}
+		}
+		if (!this.codebook.has(libraryID)) {
+			this.codebook.set(libraryID, new Set());
+		}
+		let book = this.codebook.get(libraryID);
+		let used = this.used.get(libraryID) || new Set();
+		let removed = code => !!meta.get(this.codeKey(code))?.removed;
+		let bookChanged = false;
+		for (let code of Array.isArray(section.codes) ? section.codes : []) {
+			if (typeof code != "string" || !this.isCode(code) || book.has(code) || removed(code)) continue;
+			book.add(code);
+			bookChanged = true;
+		}
+		// Codes deleted on another computer (unless an annotation here still has them)
+		for (let code of [...book]) {
+			if (!used.has(code) && removed(code)) {
+				book.delete(code);
+				bookChanged = true;
+			}
+		}
+		if (metaChanged) this.saveCodeMeta();
+		if (bookChanged) this.saveCodebook();
+		return metaChanged || bookChanged;
+	},
+
+	// Merges the notes whose content changed since they were last written or
+	// read here (a sync brought them). Returns { notes, merged, changed }.
+	async mergeSyncNotes(libraryID) {
+		let notes = await this.findSyncNotes(libraryID);
+		let merged = false;
+		let changed = false;
+		for (let note of notes) {
+			let html;
+			try {
+				html = note.getNote();
+			}
+			catch (e) {
+				Zotero.logError(e);
+				continue;
+			}
+			if (this._syncNoteSeen.get(note.id) === html) continue;
+			this._syncNoteSeen.set(note.id, html);
+			merged = true;
+			let section = this.parseSyncNote(html)?.prefixes[this.prefixKey()];
+			if (section && this.mergeSyncSection(libraryID, section)) {
+				changed = true;
+			}
+		}
+		return { notes, merged, changed };
+	},
+
+	async readSyncNotes(libraryID) {
+		if (!this.syncEnabled()) return;
+		let { notes, merged, changed } = await this.mergeSyncNotes(libraryID);
+		if (changed) {
+			this.notifyCodeMetaChanged(libraryID);
+		}
+		if (!merged || !notes.length) return;
+		// The note lacks what only this computer has (or there are several
+		// notes): write the merged data back
+		let section = this.parseSyncNote(notes[0].getNote())?.prefixes[this.prefixKey()];
+		if (notes.length > 1 || this.sectionJSON(section) != this.sectionJSON(this.localSection(libraryID))) {
+			this.scheduleSyncNote(libraryID);
+		}
+	},
+
+	syncNoteHTML(libraryID, payload) {
+		let esc = s => this.escapeHTML(s);
+		let byKey = new Map();
+		for (let code of this.allCodes(libraryID)) {
+			let key = this.codeKey(code);
+			if (!byKey.has(key)) byKey.set(key, code);
+		}
+		let codes = [...byKey.values()]
+			.sort((a, b) => this.collator.compare(this.codePathLabel(a), this.codePathLabel(b)));
+		let rows = codes.map((code) => {
+			let meta = this.getCodeMeta(libraryID, code);
+			let color = meta.color ? ` <em>(${esc(this.colorName(meta.color))})</em>` : "";
+			let memo = meta.memo ? "<br/>" + esc(meta.memo).replace(/\n/g, "<br/>") : "";
+			return `<li><strong>${esc(this.codePathLabel(code))}</strong>${color}${memo}</li>`;
+		});
+		return "<h1>QDA Codes — Codebook (do not delete)</h1>\n"
+			+ "<p>This note is kept up to date by the QDA Codes plugin. It stores the codebook (including codes "
+			+ "no annotation uses yet), code colors and code memos, so they sync to your other computers and "
+			+ "group members. Edit codes in the Codes panel: changes made here are overwritten.</p>\n"
+			+ `<h2>Codes with the prefix “${esc(this.prefix)}” (${codes.length})</h2>\n`
+			+ (rows.length ? `<ul>\n${rows.join("\n")}\n</ul>\n` : "<p><em>No codes yet.</em></p>\n")
+			+ "<p>Data used by the plugin:</p>\n"
+			+ `<pre data-qdacodes-store="1">${esc(JSON.stringify(payload))}</pre>`;
+	},
+
+	async saveSyncNote(libraryID) {
+		if (!this.syncEnabled()) return;
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) return;
+		if (this._syncBusy.has(libraryID)) {
+			this.scheduleSyncNote(libraryID);
+			return;
+		}
+		this._syncBusy.add(libraryID);
+		try {
+			// Changes that came from other computers go in first
+			let { notes, changed } = await this.mergeSyncNotes(libraryID);
+			if (changed) {
+				this.notifyCodeMetaChanged(libraryID);
+			}
+			let note = notes[0] || null;
+			if (note && !note.isEditable()) return;
+			let section = this.localSection(libraryID);
+			if (!note && !section.codes.length && !Object.keys(section.meta).length) return;
+			// Sections of other prefixes are kept
+			let stored = note ? this.parseSyncNote(note.getNote()) : null;
+			let payload = {
+				qdaCodesCodebook: 1,
+				prefixes: Object.assign({}, stored ? stored.prefixes : {}, { [this.prefixKey()]: section })
+			};
+			let html = this.syncNoteHTML(libraryID, payload);
+			if (note && note.getNote() == html) return;
+			this._savingSyncNote++;
+			try {
+				if (!note) {
+					note = new Zotero.Item("note");
+					note.libraryID = libraryID;
+					note.addTag(this.SYNC_NOTE_TAG, 0);
+				}
+				note.setNote(html);
+				await note.saveTx();
+				this._syncNoteIDs.add(note.id);
+				this._syncNoteSeen.set(note.id, note.getNote());
+			}
+			finally {
+				this._savingSyncNote--;
+			}
+		}
+		finally {
+			this._syncBusy.delete(libraryID);
+		}
+	},
+
+	// Item changes matter only for sync notes (edited by a sync, for example)
+	onItemNotify(event, ids, extraData) {
+		if (this._savingSyncNote || !this.syncEnabled()) return;
+		let libraries = new Set();
+		for (let id of ids) {
+			if (event == "delete") {
+				if (this._syncNoteIDs.delete(id)) this._syncNoteSeen.delete(id);
+				continue;
+			}
+			let item = Zotero.Items.get(id);
+			if (!item || !item.isNote()) continue;
+			if (this._syncNoteIDs.has(id) || this.isSyncNote(item)) {
+				libraries.add(item.libraryID);
+			}
+		}
+		if (!libraries.size) return;
+		for (let libraryID of libraries) {
+			this.pendingLibraries.add(libraryID);
+		}
+		if (this._batchDepth) return;
+		this.scheduleRefresh();
 	}
 };

@@ -59,6 +59,7 @@
 							<html:button id="note-button" disabled="disabled">Create note from segments</html:button>
 						</html:div>
 					</html:div>
+					<html:div id="code-memo-bar" hidden="hidden"></html:div>
 					<html:div id="search-row">
 						<html:input id="segment-search" type="search"
 							placeholder="Search segments…   words · &quot;exact phrase&quot; · -exclude · OR"
@@ -92,6 +93,22 @@
 				<html:div id="segments" tabindex="0"></html:div>
 			</html:section>
 		</html:main>
+		<html:div id="meta-editor" class="modal-backdrop" hidden="hidden">
+			<html:div class="modal" role="dialog" aria-labelledby="meta-editor-title">
+				<html:h3 id="meta-editor-title">Code memo &amp; color</html:h3>
+				<html:div id="meta-editor-code" class="modal-code"></html:div>
+				<html:div class="modal-label">Color</html:div>
+				<html:div id="meta-editor-colors" class="swatch-row"></html:div>
+				<html:label class="modal-label" for="meta-editor-memo">Memo / definition</html:label>
+				<html:textarea id="meta-editor-memo" rows="10"
+					placeholder="Definition, inclusion and exclusion criteria, examples, analytical notes…"></html:textarea>
+				<html:div class="editor-buttons">
+					<html:span id="meta-editor-hint" class="editor-hint">Ctrl+Enter saves · Esc cancels</html:span>
+					<html:button id="meta-editor-cancel">Cancel</html:button>
+					<html:button id="meta-editor-save" class="primary">Save</html:button>
+				</html:div>
+			</html:div>
+		</html:div>
 	</html:div>
 	<popupset>
 		<menupopup id="segment-menu"/>

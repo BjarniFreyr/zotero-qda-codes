@@ -159,6 +159,8 @@ var QDAPanel = {
 	anchorSegmentID: null, // start of a Shift+click range
 	expanded: new Set(),
 	filterText: "",
+	commentEdit: null, // inline comment editor: { id, draft, saving }
+	metaEdit: null, // code memo & color editor: { code, color }
 	notifierID: null,
 	reloadTimer: null,
 	collator: new Intl.Collator(undefined, { sensitivity: "base", numeric: true }),
@@ -313,6 +315,23 @@ var QDAPanel = {
 		});
 		// The list of open documents changes when the user opens/closes tabs
 		window.addEventListener("focus", () => this.fillScopeMenu());
+
+		// Code memo & color editor
+		let editor = this.$("meta-editor");
+		editor.addEventListener("keydown", (event) => {
+			// Keep the window's shortcuts (Ctrl+F…) out of the editor
+			event.stopPropagation();
+			if (event.key == "Escape") {
+				event.preventDefault();
+				this.closeMetaEditor();
+			}
+			else if (event.key == "Enter" && (event.ctrlKey || event.metaKey)) {
+				event.preventDefault();
+				this.saveMetaEditor();
+			}
+		});
+		this.$("meta-editor-cancel").addEventListener("click", () => this.closeMetaEditor());
+		this.$("meta-editor-save").addEventListener("click", () => this.saveMetaEditor());
 	},
 
 	setStatus(text) {
@@ -854,6 +873,17 @@ var QDAPanel = {
 			let tooltip = node.code
 				? `${node.direct.size} segment(s) with this code` + (hasChildren ? `, ${node.total.size} including subcodes` : "")
 				: `${node.total.size} segment(s) in subcodes`;
+			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+			let memoIcon = null;
+			if (meta && meta.memo) {
+				tooltip += "\nMemo: " + this.memoPreview(meta.memo);
+				memoIcon = h("span", { className: "memo-icon", text: "✎", title: "Code memo: " + this.memoPreview(meta.memo) + "\nClick to edit" });
+				memoIcon.addEventListener("click", (event) => {
+					event.stopPropagation();
+					this.openMetaEditor(node);
+				});
+				memoIcon.addEventListener("dblclick", event => event.stopPropagation());
+			}
 			let row = h("div", {
 					className: classes.join(" "),
 					title: tooltip + (excluded ? "\nExcluded: its segments are left out of the list" : "")
@@ -863,7 +893,9 @@ var QDAPanel = {
 				},
 				twisty,
 				excluded ? h("span", { className: "exclude-mark", text: "−" }) : null,
+				meta && meta.color ? this.codeDot(meta.color) : null,
 				h("span", { className: "node-name", text: node.name }),
+				memoIcon,
 				h("span", { className: "node-count", text: String(node.total.size) })
 			);
 			row.addEventListener("click", (event) => {
@@ -1012,6 +1044,28 @@ var QDAPanel = {
 			Object.assign({ acceltext: "F2" }, disabled));
 		add("Merge into…", () => setTimeout(() => this.mergeNode(node), 0), disabled);
 		add("Delete code…", () => setTimeout(() => this.deleteNode(node), 0), disabled);
+		separator();
+		// Memos and colors belong to codes, not to the virtual levels above them
+		add("Code memo & color…", () => setTimeout(() => this.openMetaEditor(node), 0),
+			node.code ? {} : { disabled: "true" });
+		let colorMenu = document.createXULElement("menu");
+		colorMenu.setAttribute("label", "Set color");
+		if (!node.code || !editable) colorMenu.setAttribute("disabled", "true");
+		let colorPopup = document.createXULElement("menupopup");
+		let current = node.code ? this.qda.getCodeMeta(this.libraryID, node.code).color : null;
+		for (let { value, name } of [{ value: null, name: "No color" }, ...this.qda.CODE_COLORS]) {
+			let item = document.createXULElement("menuitem");
+			item.setAttribute("label", name);
+			if (value) {
+				item.className = "menuitem-iconic";
+				item.setAttribute("image", this.swatchImage(value));
+			}
+			if (value == current) item.setAttribute("acceltext", "✓");
+			item.addEventListener("command", () => this.setNodeColor(node, value));
+			colorPopup.appendChild(item);
+		}
+		colorMenu.appendChild(colorPopup);
+		popup.appendChild(colorMenu);
 		separator();
 		if (this.excludedPaths.has(node.path)) {
 			add("Stop excluding", () => this.toggleExclude(node.path), { acceltext: "Alt+click" });
@@ -1305,6 +1359,139 @@ var QDAPanel = {
 			+ (skipped ? ` ${skipped} item(s) you can't edit kept the code.` : ""));
 	},
 
+	// ---------- Code memos and colors ----------
+
+	codeDot(color) {
+		return h("span", { className: "code-dot", style: `background-color: ${color}` });
+	},
+
+	// A round swatch for XUL menu items
+	swatchImage(color) {
+		return "data:image/svg+xml," + encodeURIComponent(
+			`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6" fill="${color}"/></svg>`);
+	},
+
+	memoPreview(memo, max = 160) {
+		let text = String(memo || "").replace(/\s+/g, " ").trim();
+		return text.length > max ? text.slice(0, max) + "…" : text;
+	},
+
+	// Called by QDACodes when memos, colors or the codebook change (here, on
+	// another computer through the sync note, or in another panel)
+	onCodeMetaChanged(libraryID) {
+		if (libraryID != this.libraryID || !this.tree) return;
+		this.applyActiveDocs({ keepScroll: true });
+		if (this.metaEdit) this.renderMetaSwatches();
+	},
+
+	setNodeColor(node, color) {
+		if (!node.code) return;
+		try {
+			this.qda.setCodeMeta(this.libraryID, node.code, { color });
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error setting the color: " + e);
+			return;
+		}
+		this.setStatus(color
+			? `Color of “${this.nodeLabel(node)}” set to ${this.qda.colorName(color).toLowerCase()}.`
+			: `Color removed from “${this.nodeLabel(node)}”.`);
+	},
+
+	// The bar under the title with the memo of the one picked code
+	renderMemoBar() {
+		let bar = this.$("code-memo-bar");
+		bar.replaceChildren();
+		let nodes = this.selectedNodes();
+		let node = !this.uncodedMode && nodes.length == 1 && !this.excludedPaths.size ? nodes[0] : null;
+		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		let meta = node && node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+		if (!meta || (!meta.memo && !editable)) {
+			bar.hidden = true;
+			return;
+		}
+		bar.hidden = false;
+		bar.classList.toggle("empty", !meta.memo);
+		if (meta.memo) {
+			bar.append(
+				meta.color ? this.codeDot(meta.color) : h("span", { className: "memo-bar-icon", text: "✎" }),
+				h("div", { className: "memo-bar-text", text: meta.memo, title: meta.memo })
+			);
+			let edit = h("button", { className: "link-button", text: editable ? "Edit" : "View", title: "Edit this code's memo and color" });
+			edit.addEventListener("click", () => this.openMetaEditor(node));
+			bar.append(edit);
+		}
+		else {
+			let add = h("button", { className: "link-button", text: "+ Add memo", title: "Write a definition or notes for this code" });
+			add.addEventListener("click", () => this.openMetaEditor(node));
+			bar.append(add);
+		}
+	},
+
+	openMetaEditor(node) {
+		if (!node || !node.code) return;
+		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		let meta = this.qda.getCodeMeta(this.libraryID, node.code);
+		this.metaEdit = { code: node.code, label: this.nodeLabel(node), color: meta.color };
+		this.$("meta-editor-code").textContent = this.metaEdit.label;
+		let memo = this.$("meta-editor-memo");
+		memo.value = meta.memo;
+		memo.readOnly = !editable;
+		this.$("meta-editor-save").hidden = !editable;
+		this.$("meta-editor-cancel").textContent = editable ? "Cancel" : "Close";
+		this.$("meta-editor-hint").textContent = editable ? "Ctrl+Enter saves · Esc cancels" : "This library is read-only.";
+		this.renderMetaSwatches();
+		this.$("meta-editor").hidden = false;
+		memo.focus();
+		memo.setSelectionRange(memo.value.length, memo.value.length);
+	},
+
+	renderMetaSwatches() {
+		let container = this.$("meta-editor-colors");
+		container.replaceChildren();
+		let editable = Zotero.Libraries.get(this.libraryID).editable;
+		for (let { value, name } of [{ value: null, name: "No color" }, ...this.qda.CODE_COLORS]) {
+			let active = value == this.metaEdit.color;
+			let swatch = h("button", {
+				className: "meta-swatch" + (value ? "" : " none") + (active ? " active" : ""),
+				title: name,
+				style: value ? `background-color: ${value}` : ""
+			});
+			swatch.disabled = !editable;
+			swatch.addEventListener("click", () => {
+				this.metaEdit.color = value;
+				this.renderMetaSwatches();
+			});
+			container.append(swatch);
+		}
+	},
+
+	closeMetaEditor() {
+		this.metaEdit = null;
+		this.$("meta-editor").hidden = true;
+		this.$("code-tree").focus({ preventScroll: true });
+	},
+
+	saveMetaEditor() {
+		let edit = this.metaEdit;
+		if (!edit) return;
+		if (!Zotero.Libraries.get(this.libraryID).editable) {
+			this.closeMetaEditor();
+			return;
+		}
+		try {
+			this.qda.setCodeMeta(this.libraryID, edit.code, { color: edit.color, memo: this.$("meta-editor-memo").value });
+		}
+		catch (e) {
+			Zotero.logError(e);
+			this.setStatus("Error saving the memo: " + e);
+			return;
+		}
+		this.closeMetaEditor();
+		this.setStatus(`Memo and color of “${edit.label}” saved.`);
+	},
+
 	pathForCode(code) {
 		return this.codeToPath.get(code) || null;
 	},
@@ -1559,6 +1746,12 @@ var QDAPanel = {
 		this.listedSegments = [];
 		searchInfo.textContent = "";
 		this.updateQueryUI();
+		this.renderMemoBar();
+		// An inline comment editor that had the focus gets it back after the redraw
+		let active = document.activeElement;
+		let editorFocus = active && active.classList && active.classList.contains("comment-editor-input")
+			? { start: active.selectionStart, end: active.selectionEnd }
+			: null;
 
 		let clearList = (titleText, emptyText) => {
 			title.textContent = titleText;
@@ -1569,6 +1762,8 @@ var QDAPanel = {
 			container.append(h("div", { className: "empty-state", text: emptyText }));
 		};
 		if (!hasQuery && !this.search && this.typeFilter == "all") {
+			// No list, so no color filter to carry over to the next one
+			this.colorFilter = null;
 			clearList("Pick a code on the left",
 				"Click a code to see the segments coded with it (Ctrl+click adds more codes, "
 				+ "Alt+click excludes one), or type in the search box to search every coded segment.");
@@ -1592,6 +1787,9 @@ var QDAPanel = {
 		let listedIDs = new Set(segments.map(s => s.id));
 		for (let id of [...this.selectedSegmentIDs]) {
 			if (!listedIDs.has(id)) this.selectedSegmentIDs.delete(id);
+		}
+		if (this.commentEdit && !listedIDs.has(this.commentEdit.id)) {
+			this.commentEdit = null;
 		}
 
 		let docCount = new Set(segments.map(s => s.topID)).size;
@@ -1671,6 +1869,13 @@ var QDAPanel = {
 			container.append(list);
 		}
 		container.scrollTop = keepScroll ? scrollTop : 0;
+		if (editorFocus) {
+			let input = container.querySelector(".comment-editor-input");
+			if (input) {
+				input.focus({ preventScroll: true });
+				input.setSelectionRange(editorFocus.start, editorFocus.end);
+			}
+		}
 	},
 
 	// `showDoc`: name the document on the card (when the list isn't grouped by
@@ -1687,12 +1892,29 @@ var QDAPanel = {
 			}
 		}
 		let docTitle = showDoc ? this.docs.get(segment.topID).title : "";
+		let editing = !!this.commentEdit && this.commentEdit.id == segment.id;
+		let commentAction = null;
+		if (!editing && this.canEditSegment(segment)) {
+			commentAction = h("button", {
+				className: "comment-action",
+				text: segment.comment ? "Edit comment" : "+ Comment",
+				title: segment.comment ? "Edit this annotation's comment" : "Add a comment (analytical memo) to this annotation"
+			});
+			commentAction.addEventListener("click", (event) => {
+				event.stopPropagation();
+				this.startCommentEdit(segment);
+			});
+			for (let type of ["mousedown", "dblclick"]) {
+				commentAction.addEventListener(type, event => event.stopPropagation());
+			}
+		}
 		let meta = h("div", { className: "segment-meta" },
 			docTitle ? h("span", { className: "segment-doc", text: docTitle, title: docTitle }) : null,
 			segment.page ? h("span", { text: "p. " + segment.page }) : null,
 			typeLabel ? h("span", { text: typeLabel }) : null,
 			date ? h("span", { className: "spacer" }) : null,
-			date ? h("span", { className: "segment-date", text: date, title: "Date added" }) : null
+			date ? h("span", { className: "segment-date", text: date, title: "Date added" }) : null,
+			commentAction
 		);
 
 		let terms = this.search && this.search.terms;
@@ -1710,11 +1932,14 @@ var QDAPanel = {
 			let nodePath = this.pathForCode(code);
 			let isCurrent = nodes.some(node => node.codes.includes(code)
 				|| (nodePath && nodePath.startsWith(node.path + "/")));
+			let chipColor = this.qda.getCodeMeta(this.libraryID, code).color;
 			let chip = h("span", {
-				className: "chip" + (isCurrent ? " current" : ""),
-				title: "Show segments for this code (Ctrl+click adds it to the picked codes)",
-				text: this.qda.codeLabel(code)
-			});
+					className: "chip" + (isCurrent ? " current" : ""),
+					title: "Show segments for this code (Ctrl+click adds it to the picked codes)"
+				},
+				chipColor ? this.codeDot(chipColor) : null,
+				this.qda.codeLabel(code)
+			);
 			chip.addEventListener("click", (event) => {
 				event.stopPropagation();
 				if (nodePath) {
@@ -1732,10 +1957,14 @@ var QDAPanel = {
 			},
 			meta,
 			text,
-			segment.comment ? h("div", { className: "segment-comment" }, ...highlightTerms(segment.comment, terms)) : null,
+			editing ? this.commentEditor(segment)
+				: segment.comment ? h("div", { className: "segment-comment" }, ...highlightTerms(segment.comment, terms))
+				: null,
 			chips
 		);
 		card.dataset.id = segment.id;
+		// To redraw only this card (e.g. when its comment editor opens or closes)
+		card.qdaRender = () => this.segmentCard(segment, nodes, { showDoc, showDate });
 
 		// Ctrl/Shift+click select cards, so they must not start a text selection
 		card.addEventListener("mousedown", (event) => {
@@ -1860,6 +2089,130 @@ var QDAPanel = {
 		}
 	},
 
+	// ---------- Inline comment editing ----------
+
+	canEditSegment(segment) {
+		let library = Zotero.Libraries.get(this.libraryID);
+		return !!(library && library.editable && segment.item && segment.item.isEditable());
+	},
+
+	// Redraws one card, keeping the list as it is
+	refreshCard(segmentID) {
+		let card = [...document.querySelectorAll("#segments .segment")]
+			.find(el => el.dataset.id == String(segmentID));
+		if (!card || !card.qdaRender) return null;
+		let fresh = card.qdaRender();
+		card.replaceWith(fresh);
+		return fresh;
+	},
+
+	startCommentEdit(segment) {
+		if (!this.canEditSegment(segment)) return;
+		let previous = this.commentEdit;
+		if (previous && previous.id == segment.id) {
+			this.focusCommentEditor(segment.id);
+			return;
+		}
+		this.commentEdit = { id: segment.id, draft: segment.comment || "", saving: false };
+		if (previous) this.refreshCard(previous.id);
+		let card = this.refreshCard(segment.id);
+		card?.scrollIntoView({ block: "nearest" });
+		this.focusCommentEditor(segment.id);
+	},
+
+	focusCommentEditor(segmentID) {
+		let card = [...document.querySelectorAll("#segments .segment")]
+			.find(el => el.dataset.id == String(segmentID));
+		let input = card && card.querySelector(".comment-editor-input");
+		if (!input) return;
+		input.focus();
+		input.setSelectionRange(input.value.length, input.value.length);
+	},
+
+	cancelCommentEdit() {
+		let edit = this.commentEdit;
+		if (!edit || edit.saving) return;
+		this.commentEdit = null;
+		this.refreshCard(edit.id);
+		this.$("segments").focus({ preventScroll: true });
+	},
+
+	commentEditor(segment) {
+		let edit = this.commentEdit;
+		let input = h("textarea", {
+			className: "comment-editor-input",
+			rows: "3",
+			placeholder: "Comment on this segment (analytical memo)…"
+		});
+		input.value = edit.draft;
+		input.addEventListener("input", () => {
+			edit.draft = input.value;
+		});
+		let save = h("button", { className: "primary", text: "Save", title: "Save the comment (Ctrl+Enter)" });
+		let cancel = h("button", { text: "Cancel", title: "Discard the changes (Esc)" });
+		save.disabled = cancel.disabled = input.disabled = !!edit.saving;
+		save.addEventListener("click", () => this.saveComment(segment));
+		cancel.addEventListener("click", () => this.cancelCommentEdit());
+		let box = h("div", { className: "comment-editor", title: "" },
+			input,
+			h("div", { className: "editor-buttons" },
+				h("span", { className: "editor-hint", text: "Ctrl+Enter saves · Esc cancels" }),
+				cancel,
+				save
+			)
+		);
+		// Typing and clicking in the editor must not open or select the segment
+		for (let type of ["click", "mousedown", "dblclick", "contextmenu"]) {
+			box.addEventListener(type, event => event.stopPropagation());
+		}
+		box.addEventListener("keydown", (event) => {
+			event.stopPropagation();
+			if (event.key == "Escape") {
+				event.preventDefault();
+				this.cancelCommentEdit();
+			}
+			else if (event.key == "Enter" && (event.ctrlKey || event.metaKey)) {
+				event.preventDefault();
+				this.saveComment(segment);
+			}
+		});
+		return box;
+	},
+
+	async saveComment(segment) {
+		let edit = this.commentEdit;
+		if (!edit || edit.id != segment.id || edit.saving) return;
+		let item = segment.item;
+		if (!this.canEditSegment(segment)) {
+			this.setStatus("This annotation can't be edited.");
+			return;
+		}
+		let value = edit.draft.trim();
+		if (value == (item.annotationComment || "").trim()) {
+			this.cancelCommentEdit();
+			return;
+		}
+		edit.saving = true;
+		this.refreshCard(segment.id);
+		try {
+			item.annotationComment = value;
+			await item.saveTx();
+		}
+		catch (e) {
+			Zotero.logError(e);
+			edit.saving = false;
+			this.refreshCard(segment.id);
+			this.focusCommentEditor(segment.id);
+			this.setStatus("Error saving the comment: " + e);
+			return;
+		}
+		segment.comment = value;
+		segment._searchText = null;
+		if (this.commentEdit == edit) this.commentEdit = null;
+		this.refreshCard(segment.id);
+		this.setStatus(value ? "Comment saved." : "Comment removed.");
+	},
+
 	// ---------- Right-click menu on segments ----------
 
 	pickedSegments() {
@@ -1912,6 +2265,10 @@ var QDAPanel = {
 		}
 
 		separator();
+		if (n == 1) {
+			add("Edit comment…", () => setTimeout(() => this.startCommentEdit(segments[0]), 0),
+				this.canEditSegment(segments[0]) ? {} : { disabled: "true" });
+		}
 		add("Open in document", () => this.openSegment(segments[0], { focus: true }));
 		add("Select all segments", () => this.selectAllSegments(), { acceltext: "Ctrl+A" });
 
@@ -1952,7 +2309,9 @@ var QDAPanel = {
 			if (segment.comment) {
 				lines.push(`    Comment: ${segment.comment}`);
 			}
-			lines.push(`    Codes: ${segment.codes.map(c => this.qda.codeLabel(c)).join("; ")}`);
+			if (segment.codes.length > 0) {
+				lines.push(`    Codes: ${segment.codes.map(c => this.qda.codeLabel(c)).join("; ")}`);
+			}
 			lines.push("");
 		}
 		Zotero.Utilities.Internal.copyTextToClipboard(lines.join("\n"));
