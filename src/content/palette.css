@@ -207,12 +207,8 @@ panel.qdacodes-palette {
 	font-weight: 700;
 }
 
-.qp-row:not(.qp-virtual) .qp-check:hover {
+.qp-check:hover {
 	border-color: var(--qp-border);
-}
-
-.qp-row.qp-virtual .qp-check {
-	visibility: hidden;
 }
 
 .qp-row.qp-all .qp-name {

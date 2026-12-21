@@ -250,10 +250,6 @@ window {
 	color: var(--fg-muted);
 }
 
-.node-row.virtual .node-name {
-	font-style: italic;
-}
-
 .node-count {
 	flex: none;
 	min-width: 22px;
@@ -1073,10 +1069,6 @@ button.primary {
 .row-head .code-dot {
 	margin-right: 5px;
 	vertical-align: middle;
-}
-
-.row-head.virtual .row-name {
-	font-style: italic;
 }
 
 .row-head.empty .row-name {

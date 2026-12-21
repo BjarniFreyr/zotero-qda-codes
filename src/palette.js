@@ -208,22 +208,19 @@ Object.assign(QDACodes, {
 
 	makeRow(state, { label, code, hasChildren, open, count, onOpen, path }) {
 		let { h } = state;
-		let status = code ? this.codeState(code, state.items) : "none";
+		let status = this.codeState(code, state.items);
 		let row = h("div", "qp-row qp-" + status);
 		if (hasChildren) row.classList.add("qp-branch");
 		if (open) row.classList.add("qp-open");
-		if (!code) row.classList.add("qp-virtual");
 
 		let check = h("span", "qp-check", status == "all" ? "✓" : status == "some" ? "–" : "");
-		if (code) {
-			check.setAttribute("title", status == "all" ? "Remove code" : "Apply code");
-			check.addEventListener("click", (event) => {
-				event.stopPropagation();
-				this.paletteToggle(state, code);
-			});
-		}
+		check.setAttribute("title", status == "all" ? "Remove code" : "Apply code");
+		check.addEventListener("click", (event) => {
+			event.stopPropagation();
+			this.paletteToggle(state, code);
+		});
 		row.append(check);
-		let dot = code ? this.paletteDot(state, code) : null;
+		let dot = this.paletteDot(state, code);
 		if (dot) row.append(dot);
 		if (path) {
 			row.append(h("span", "qp-path", path));
@@ -239,7 +236,7 @@ Object.assign(QDACodes, {
 			if (hasChildren && onOpen) {
 				onOpen();
 			}
-			else if (code) {
+			else {
 				this.paletteToggle(state, code);
 			}
 		});
@@ -286,11 +283,9 @@ Object.assign(QDACodes, {
 			};
 			if (depth > 0) {
 				col.append(h("div", "qp-col-title", node.name));
-				if (node.code) {
-					addRow({ code: node.code, key: null, hasChildren: false },
-						this.makeRow(state, { label: node.name + " (itself)", code: node.code }));
-					col.append(h("div", "qp-sep"));
-				}
+				addRow({ code: node.code, key: null, hasChildren: false },
+					this.makeRow(state, { label: node.name + " (itself)", code: node.code }));
+				col.append(h("div", "qp-sep"));
 			}
 			for (let child of this.sortedChildren(node)) {
 				let hasChildren = child.children.size > 0;
@@ -382,14 +377,7 @@ Object.assign(QDACodes, {
 			}
 		}
 		else if (entry) {
-			if (entry.code) {
-				this.paletteToggle(state, entry.code);
-			}
-			else if (entry.hasChildren && entry.onOpen) {
-				entry.onOpen();
-				state.cursor = { col: col + 1, row: 0 };
-				this.showPaletteCursor(state);
-			}
+			this.paletteToggle(state, entry.code);
 		}
 		return true;
 	},

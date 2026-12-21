@@ -732,7 +732,8 @@ var QDAPanel = {
 		for (let segment of this.segments) {
 			for (let code of segment.codes) codes.add(code);
 		}
-		let tree = this.qda.buildTree([...codes]);
+		// The segments may have codes that QDACodes hasn't cached yet
+		let tree = this.qda.buildTree(this.qda.withParentCodes([...codes]));
 		this.nodesByPath = new Map();
 		this.pathsByKey = new Map();
 		this.codeToPath = new Map();
@@ -1026,7 +1027,6 @@ var QDAPanel = {
 			if (this.selectedPaths.has(node.path)) classes.push("selected");
 			if (excluded) classes.push("excluded");
 			if (!node.total.size) classes.push("empty");
-			if (!node.code) classes.push("virtual");
 
 			let twisty = h("span", { className: "twisty", text: hasChildren ? (open ? "▾" : "▸") : "" });
 			twisty.addEventListener("click", (event) => {
@@ -1037,12 +1037,11 @@ var QDAPanel = {
 				this.renderTree();
 			});
 
-			let tooltip = node.code
-				? `${node.direct.size} segment(s) with this code` + (hasChildren ? `, ${node.total.size} including subcodes` : "")
-				: `${node.total.size} segment(s) in subcodes`;
-			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+			let tooltip = `${node.direct.size} segment(s) with this code`
+				+ (hasChildren ? `, ${node.total.size} including subcodes` : "");
+			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
 			let memoIcon = null;
-			if (meta && meta.memo) {
+			if (meta.memo) {
 				tooltip += "\nMemo: " + this.memoPreview(meta.memo);
 				memoIcon = h("span", { className: "memo-icon", text: "✎", title: "Code memo: " + this.memoPreview(meta.memo) + "\nClick to edit" });
 				memoIcon.addEventListener("click", (event) => {
@@ -1051,7 +1050,7 @@ var QDAPanel = {
 				});
 				memoIcon.addEventListener("dblclick", event => event.stopPropagation());
 			}
-			let slot = node.code ? this.pinSlot(pinned, node) : 0;
+			let slot = this.pinSlot(pinned, node);
 			let pinMark = slot
 				? h("span", {
 					className: "pin-mark",
@@ -1070,7 +1069,7 @@ var QDAPanel = {
 				},
 				twisty,
 				excluded ? h("span", { className: "exclude-mark", text: "−" }) : null,
-				meta && meta.color ? this.codeDot(meta.color) : null,
+				meta.color ? this.codeDot(meta.color) : null,
 				h("span", { className: "node-name", text: node.name }),
 				pinMark,
 				memoIcon,
@@ -1326,15 +1325,13 @@ var QDAPanel = {
 	},
 
 	// Whether `source` can be moved under or merged into `target`: never
-	// onto itself or into its own subtree, and not onto its own parent
-	// unless that parent is a code to merge into
+	// onto itself or into its own subtree (onto its own parent, it can only be
+	// merged)
 	canDropOn(source, target) {
 		let separator = this.qda.HIERARCHY_SEPARATOR;
 		let s = source.path.toLowerCase();
 		let t = target.path.toLowerCase();
-		if (t == s || t.startsWith(s + separator)) return false;
-		let parent = s.split(separator).slice(0, -1).join(separator);
-		return t != parent || !!target.code;
+		return t != s && !t.startsWith(s + separator);
 	},
 
 	onTreeDragOver(event) {
@@ -1374,7 +1371,7 @@ var QDAPanel = {
 		let codes = nodes.flatMap(n => n.codes);
 		if (!codes.length) return;
 		let annotations = this.annotationCount(codes);
-		let subcodes = nodes.filter(n => n.code && n != source).length;
+		let subcodes = nodes.length - 1;
 		let label = this.nodeLabel(source);
 		let withSubcodes = subcodes ? `, with its ${subcodes} subcode(s)` : "";
 
@@ -1386,7 +1383,7 @@ var QDAPanel = {
 				actions.push({ kind: "move", path: movePath, plan });
 			}
 		}
-		if (target && target.code && this.canDropOn(source, target)) {
+		if (target && this.canDropOn(source, target)) {
 			let plan = this.planMove(source, target.path);
 			if (plan.renames.length) {
 				actions.push({ kind: "merge", path: target.path, plan });
@@ -1475,14 +1472,12 @@ var QDAPanel = {
 		add("Merge into…", () => setTimeout(() => this.mergeNode(node), 0), disabled);
 		add("Delete code…", () => setTimeout(() => this.deleteNode(node), 0), disabled);
 		separator();
-		// Memos and colors belong to codes, not to the virtual levels above them
-		add("Code memo & color…", () => setTimeout(() => this.openMetaEditor(node), 0),
-			node.code ? {} : { disabled: "true" });
+		add("Code memo & color…", () => setTimeout(() => this.openMetaEditor(node), 0));
 		let colorMenu = document.createXULElement("menu");
 		colorMenu.setAttribute("label", "Set color");
-		if (!node.code || !editable) colorMenu.setAttribute("disabled", "true");
+		if (!editable) colorMenu.setAttribute("disabled", "true");
 		let colorPopup = document.createXULElement("menupopup");
-		let current = node.code ? this.qda.getCodeMeta(this.libraryID, node.code).color : null;
+		let current = this.codeColor(node);
 		for (let { value, name } of [{ value: null, name: "No color" }, ...this.qda.CODE_COLORS]) {
 			let item = document.createXULElement("menuitem");
 			item.setAttribute("label", name);
@@ -1494,8 +1489,8 @@ var QDAPanel = {
 			item.addEventListener("command", () => this.setNodeColor(node, value));
 			colorPopup.appendChild(item);
 		}
-		// The branch's color on every code below it, in one step
-		let subcodes = this.subtreeNodes(node).filter(n => n.code && n != node);
+		// The code's color on every code below it, in one step
+		let subcodes = this.subtreeNodes(node).filter(n => n != node);
 		if (subcodes.length) {
 			colorPopup.appendChild(document.createXULElement("menuseparator"));
 			let apply = document.createXULElement("menuitem");
@@ -1513,16 +1508,14 @@ var QDAPanel = {
 		}
 		colorMenu.appendChild(colorPopup);
 		popup.appendChild(colorMenu);
-		if (node.code) {
-			let slot = this.pinSlot(this.qda.pinnedCodes(this.libraryID), node);
-			if (slot) {
-				add("Unpin", () => this.toggleNodePin(node), { acceltext: `★ ${slot}` });
-			}
-			else {
-				let full = this.qda.pinnedCodes(this.libraryID).length >= this.qda.MAX_PINNED;
-				add(full ? `Pin for quick coding (all ${this.qda.MAX_PINNED} slots used)` : "Pin for quick coding",
-					() => this.toggleNodePin(node), full ? { disabled: "true" } : {});
-			}
+		let slot = this.pinSlot(this.qda.pinnedCodes(this.libraryID), node);
+		if (slot) {
+			add("Unpin", () => this.toggleNodePin(node), { acceltext: `★ ${slot}` });
+		}
+		else {
+			let full = this.qda.pinnedCodes(this.libraryID).length >= this.qda.MAX_PINNED;
+			add(full ? `Pin for quick coding (all ${this.qda.MAX_PINNED} slots used)` : "Pin for quick coding",
+				() => this.toggleNodePin(node), full ? { disabled: "true" } : {});
 		}
 		separator();
 		if (this.excludedPaths.has(node.path)) {
@@ -1685,7 +1678,7 @@ var QDAPanel = {
 		let codes = nodes.flatMap(n => n.codes);
 		if (!codes.length) return;
 		let annotations = this.annotationCount(codes);
-		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let subcodes = nodes.length - 1;
 		let message = `New name for “${this.nodeLabel(node)}”.\n\n`
 			+ `Use “${separator}” for levels (for example “theme${separator}subtheme”).`
 			+ (subcodes ? ` Its ${subcodes} subcode(s) move along with it.` : "")
@@ -1725,7 +1718,7 @@ var QDAPanel = {
 		let nodes = this.subtreeNodes(node);
 		let codes = nodes.flatMap(n => n.codes);
 		if (!codes.length) return;
-		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let subcodes = nodes.length - 1;
 		let label = this.nodeLabel(node);
 		let message = `Merge “${label}” into which existing code?\n\n`
 			+ `Type the target code's full path (for example “theme${separator}subtheme”). `
@@ -1781,7 +1774,7 @@ var QDAPanel = {
 		let codes = nodes.flatMap(n => n.codes);
 		if (!codes.length) return;
 		let annotations = this.annotationCount(codes);
-		let subcodes = nodes.filter(n => n.code && n != node).length;
+		let subcodes = nodes.length - 1;
 		let label = this.nodeLabel(node);
 		let message = `Delete the code “${label}”?`
 			+ (subcodes ? `\n\nIts ${subcodes} subcode(s) will also be deleted.` : "")
@@ -1843,7 +1836,6 @@ var QDAPanel = {
 	},
 
 	setNodeColor(node, color) {
-		if (!node.code) return;
 		try {
 			this.qda.setCodeMeta(this.libraryID, node.code, { color });
 		}
@@ -1859,10 +1851,10 @@ var QDAPanel = {
 
 	// Gives every code below `node` the color of `node`
 	applyColorToSubcodes(node) {
-		if (!node.code || !Zotero.Libraries.get(this.libraryID).editable) return;
-		let color = this.qda.getCodeMeta(this.libraryID, node.code).color;
+		if (!Zotero.Libraries.get(this.libraryID).editable) return;
+		let color = this.codeColor(node);
 		if (!color) return;
-		let codes = this.subtreeNodes(node).filter(n => n.code && n != node).map(n => n.code);
+		let codes = this.subtreeNodes(node).filter(n => n != node).map(n => n.code);
 		if (!codes.length) return;
 		let changed;
 		try {
@@ -1883,13 +1875,11 @@ var QDAPanel = {
 
 	// The quick-code slot (1–9) of a node's code among `pinned`, or 0
 	pinSlot(pinned, node) {
-		if (!node.code) return 0;
 		let key = this.qda.codeKey(node.code);
 		return pinned.findIndex(c => this.qda.codeKey(c) == key) + 1;
 	},
 
 	toggleNodePin(node) {
-		if (!node.code) return;
 		let pinnedNow;
 		try {
 			pinnedNow = this.qda.togglePin(this.libraryID, node.code);
@@ -1921,7 +1911,7 @@ var QDAPanel = {
 		let nodes = this.selectedNodes();
 		let node = !this.uncodedMode && nodes.length == 1 && !this.excludedPaths.size ? nodes[0] : null;
 		let editable = Zotero.Libraries.get(this.libraryID).editable;
-		let meta = node && node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+		let meta = node ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
 		if (!meta || (!meta.memo && !editable)) {
 			bar.hidden = true;
 			return;
@@ -1945,7 +1935,7 @@ var QDAPanel = {
 	},
 
 	openMetaEditor(node) {
-		if (!node || !node.code) return;
+		if (!node) return;
 		let editable = Zotero.Libraries.get(this.libraryID).editable;
 		let meta = this.qda.getCodeMeta(this.libraryID, node.code);
 		this.metaEdit = { code: node.code, label: this.nodeLabel(node), color: meta.color };
@@ -3088,7 +3078,7 @@ var QDAPanel = {
 	},
 
 	codeColor(node) {
-		return node.code ? this.qda.getCodeMeta(this.libraryID, node.code).color : null;
+		return this.qda.getCodeMeta(this.libraryID, node.code).color;
 	},
 
 	updateMatrixToolbar(model) {
@@ -3193,7 +3183,7 @@ var QDAPanel = {
 			let hasChildren = node.sorted.length > 0;
 			let open = this.nodeOpen(node);
 			let rowHead = h("th", {
-					className: "row-head" + (node.code ? "" : " virtual") + (node[this.countKey()].size ? "" : " empty"),
+					className: "row-head" + (node[this.countKey()].size ? "" : " empty"),
 					title: this.nodeLabel(node),
 					"data-path": node.path,
 					style: cooc ? "" : `padding-left: ${node.depth * 14 + 4}px`
@@ -3789,7 +3779,6 @@ var QDAPanel = {
 	codebookMeta() {
 		let result = {};
 		for (let node of this.allNodesInOrder()) {
-			if (!node.code) continue;
 			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
 			if (!meta.color && !meta.memo) continue;
 			let record = { updatedAt: meta.updatedAt };
@@ -3803,15 +3792,14 @@ var QDAPanel = {
 	async exportCodebookMarkdown() {
 		let nodes = this.allNodesInOrder();
 		if (!nodes.length) return;
-		let codes = nodes.filter(n => n.code);
-		let withMemo = codes.filter(n => this.qda.getCodeMeta(this.libraryID, n.code).memo).length;
+		let withMemo = nodes.filter(n => this.qda.getCodeMeta(this.libraryID, n.code).memo).length;
 		let lines = [
 			`# Codebook — ${this.libraryName()}`,
 			"",
 			`- **Library:** ${this.libraryName()}`,
 			`- **Code prefix:** \`${this.qda.prefix}\``,
 			`- **Exported:** ${new Date().toLocaleString()}`,
-			`- **Codes:** ${codes.length} (${withMemo} with a memo)`,
+			`- **Codes:** ${nodes.length} (${withMemo} with a memo)`,
 			`- **Segment counts from:** ${this.scopeDescription()}`,
 			"",
 			"## Overview",
@@ -3820,17 +3808,16 @@ var QDAPanel = {
 			"| --- | ---: | ---: | --- | :---: |"
 		];
 		for (let node of nodes) {
-			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : null;
+			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
 			let indent = "&nbsp;&nbsp;&nbsp;&nbsp;".repeat(node.depth);
-			let name = markdownCell(node.name) + (node.code ? "" : " *(group)*");
-			lines.push(`| ${indent}${node.depth ? "↳ " : ""}${name} `
-				+ `| ${node.code ? node.direct.size : ""} `
+			lines.push(`| ${indent}${node.depth ? "↳ " : ""}${markdownCell(node.name)} `
+				+ `| ${node.direct.size} `
 				+ `| ${node.sorted.length ? node.total.size : ""} `
-				+ `| ${meta && meta.color ? markdownCell(this.qda.colorName(meta.color)) : ""} `
-				+ `| ${meta && meta.memo ? "✓" : ""} |`);
+				+ `| ${meta.color ? markdownCell(this.qda.colorName(meta.color)) : ""} `
+				+ `| ${meta.memo ? "✓" : ""} |`);
 		}
 		lines.push("", "## Code definitions", "");
-		for (let node of codes) {
+		for (let node of nodes) {
 			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
 			let facts = [`Segments: ${node.direct.size}`];
 			if (node.sorted.length) facts.push(`with subcodes: ${node.total.size}`);
@@ -3845,7 +3832,7 @@ var QDAPanel = {
 			extension: ".md",
 			content: lines.join("\n").trim() + "\n"
 		});
-		if (name) this.setStatus(`Exported the codebook (${codes.length} code(s)) to ${name}.`);
+		if (name) this.setStatus(`Exported the codebook (${nodes.length} code(s)) to ${name}.`);
 	},
 
 	async exportCodebookJSON() {
@@ -3872,8 +3859,7 @@ var QDAPanel = {
 	},
 
 	// REFI-QDA Codebook (urn:QDA-XML:codebook:1.0), readable by MAXQDA, NVivo,
-	// ATLAS.ti and other QDA software. Levels without a code of their own are
-	// exported as non-codable codes.
+	// ATLAS.ti and other QDA software
 	codebookQDC() {
 		let lines = [
 			'<?xml version="1.0" encoding="utf-8"?>',
@@ -3883,10 +3869,10 @@ var QDAPanel = {
 		let count = 0;
 		let emit = (node, depth) => {
 			let indent = "\t".repeat(depth);
-			let meta = node.code ? this.qda.getCodeMeta(this.libraryID, node.code) : { color: null, memo: "" };
-			let attrs = `guid="${newGUID()}" name="${escapeXML(node.name)}" isCodable="${node.code ? "true" : "false"}"`;
+			let meta = this.qda.getCodeMeta(this.libraryID, node.code);
+			let attrs = `guid="${newGUID()}" name="${escapeXML(node.name)}" isCodable="true"`;
 			if (meta.color) attrs += ` color="${escapeXML(meta.color.toUpperCase())}"`;
-			if (node.code) count++;
+			count++;
 			if (!meta.memo && !node.sorted.length) {
 				lines.push(`${indent}<Code ${attrs}/>`);
 				return;
@@ -3956,10 +3942,23 @@ var QDAPanel = {
 			return path;
 		};
 		let meta = data.meta && typeof data.meta == "object" ? data.meta : {};
+		let paths = data.codes.filter(c => typeof c == "string").map(pathOf);
+		// A file may leave out parent codes and still have their color or memo
+		let separator = this.qda.HIERARCHY_SEPARATOR;
+		let listed = new Set(paths.map(path => this.qda.metaKey(path)));
+		for (let path of [...paths]) {
+			let parts = path.split(separator);
+			for (let i = 1; i < parts.length; i++) {
+				let parent = parts.slice(0, i).join(separator);
+				let key = this.qda.metaKey(parent);
+				let record = meta[key];
+				if (listed.has(key) || !record || record.removed || (!record.color && !record.memo)) continue;
+				listed.add(key);
+				paths.push(parent);
+			}
+		}
 		let entries = [];
-		for (let code of data.codes) {
-			if (typeof code != "string") continue;
-			let path = pathOf(code);
+		for (let path of paths) {
 			let record = meta[this.qda.metaKey(path)];
 			let live = record && typeof record == "object" && !record.removed;
 			entries.push({
@@ -3995,8 +3994,8 @@ var QDAPanel = {
 
 	// The codes of a REFI-QDA codebook as [{ path, color, memo }]. Nested
 	// <Code> elements become levels ("parent/child"); a "/" inside a name
-	// becomes "-". Codes marked isCodable="false" are only imported when they
-	// have no subcodes (otherwise their subcodes create the level).
+	// becomes "-". Codes that other software marks as isCodable="false" are
+	// imported like any other.
 	parseQDC(xml) {
 		let doc = new DOMParser().parseFromString(xml, "application/xml");
 		let root = doc.documentElement;
@@ -4017,16 +4016,12 @@ var QDAPanel = {
 					.replace(/\s*\/\s*/g, "-");
 				if (!name) continue;
 				let path = [...parents, name];
-				let subcodes = childrenNamed(codeEl, "Code");
-				let codable = codeEl.getAttribute("isCodable") != "false";
-				if (codable || !subcodes.length) {
-					let description = childrenNamed(codeEl, "Description")[0];
-					entries.push({
-						path: path.join(this.qda.HIERARCHY_SEPARATOR),
-						color: this.qda.normalizeColor(codeEl.getAttribute("color")),
-						memo: description ? description.textContent : ""
-					});
-				}
+				let description = childrenNamed(codeEl, "Description")[0];
+				entries.push({
+					path: path.join(this.qda.HIERARCHY_SEPARATOR),
+					color: this.qda.normalizeColor(codeEl.getAttribute("color")),
+					memo: description ? description.textContent : ""
+				});
 				walk(codeEl, path);
 			}
 		};

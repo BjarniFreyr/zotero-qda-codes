@@ -662,6 +662,7 @@ QDACodes = {
 			if (list.length >= this.MAX_PINNED) {
 				throw new Error(`All ${this.MAX_PINNED} quick-code slots are taken. Unpin a code first.`);
 			}
+			this.keepParentCodes(libraryID, [key]);
 			list.push(code);
 			pinned = true;
 		}
@@ -898,9 +899,7 @@ QDACodes = {
 			}
 			// Their memos and colors go too (unless another variant of the code,
 			// differing only in case or spacing, is left)
-			let remaining = new Set(this.allCodes(libraryID)
-				.filter(c => !deleted.has(c))
-				.map(c => this.codeKey(c)));
+			let remaining = this.remainingKeys(libraryID, deleted);
 			this.markMetaRemoved(libraryID, codes.map(c => this.codeKey(c)).filter(k => !remaining.has(k)));
 			this.scheduleSyncNote(libraryID);
 		}
@@ -938,6 +937,10 @@ QDACodes = {
 		catch (e) {
 			Zotero.logError(e);
 		}
+		// Parent codes that have a color or memo (from another computer, for example)
+		this.keepParentCodes(libraryID, [...this.libraryMeta(libraryID)]
+			.filter(([, record]) => record.color || record.memo)
+			.map(([key]) => key));
 	},
 
 	async refreshAll() {
@@ -998,7 +1001,8 @@ QDACodes = {
 		}, 300);
 	},
 
-	allCodes(libraryID) {
+	// The codes that are stored somewhere: in the codebook or on some item
+	storedCodes(libraryID) {
 		let codes = new Set(this.codebook.get(libraryID) || []);
 		for (let code of this.used.get(libraryID) || []) {
 			codes.add(code);
@@ -1006,9 +1010,68 @@ QDACodes = {
 		return [...codes];
 	},
 
+	// Every code of the library: the stored ones and all their parents
+	// ("cod:theme" when only "cod:theme/sub" is stored). Parents are derived
+	// here and not saved, so they go away with their last subcode, unless the
+	// user gave them a color, a memo or a pin (keepParentCodes).
+	allCodes(libraryID) {
+		return this.withParentCodes(this.storedCodes(libraryID));
+	},
+
+	// `codes` followed by the parents missing from it. A parent that is in
+	// `codes` with another case or spacing isn't added again.
+	withParentCodes(codes) {
+		let result = [...codes];
+		let keys = new Set(result.map(c => this.codeKey(c)));
+		let head = this.newCodeHead(result);
+		for (let code of codes) {
+			let parts = this.codeParts(code);
+			for (let i = 1; i < parts.length; i++) {
+				let path = parts.slice(0, i).join(this.HIERARCHY_SEPARATOR);
+				let key = path.toLowerCase();
+				if (keys.has(key)) continue;
+				keys.add(key);
+				result.push(head + path);
+			}
+		}
+		return result;
+	},
+
+	// Saves in the codebook the codes with these keys that so far only exist as
+	// parents of other codes, so they stay when their subcodes move or go away
+	keepParentCodes(libraryID, keys) {
+		let wanted = new Set(keys);
+		if (!wanted.size) return;
+		let stored = this.storedCodes(libraryID);
+		let parents = this.withParentCodes(stored).slice(stored.length)
+			.filter(c => wanted.has(this.codeKey(c)));
+		if (parents.length) {
+			this.rememberCodes(libraryID, parents);
+		}
+	},
+
+	// The keys of the codes left (with their parents) once `gone` (a Set of
+	// codes) are renamed or deleted, while `used` may still list them
+	remainingKeys(libraryID, gone) {
+		let left = this.storedCodes(libraryID).filter(c => !gone.has(c));
+		return new Set(this.withParentCodes(left).map(c => this.codeKey(c)));
+	},
+
+	// Codebook codes on no item. Parents of a code in use are left out: they
+	// exist as long as their subcodes do.
 	unusedCodes(libraryID) {
 		let used = this.used.get(libraryID) || new Set();
-		return [...(this.codebook.get(libraryID) || [])].filter(c => !used.has(c));
+		let parentKeys = new Set(this.withParentCodes([...used]).slice(used.size)
+			.map(c => this.codeKey(c)));
+		return [...(this.codebook.get(libraryID) || [])]
+			.filter(c => !used.has(c) && !parentKeys.has(this.codeKey(c)));
+	},
+
+	// What new tag names start with: the prefix, plus a space when most of
+	// `codes` have one ("cod: theme" or "cod:theme")
+	newCodeHead(codes) {
+		let withSpace = codes.filter(c => c.charAt(this.prefix.length) == " ").length;
+		return this.prefix + (codes.length && withSpace > codes.length / 2 ? " " : "");
 	},
 
 	// Builds the full tag name for a new code, following the library's
@@ -1023,14 +1086,9 @@ QDACodes = {
 			.join(this.HIERARCHY_SEPARATOR);
 		if (!name) return null;
 
-		let codes = this.allCodes(libraryID);
 		let key = name.toLowerCase();
-		let existing = codes.find(c => this.codeKey(c) == key);
-		if (existing) return existing;
-
-		let withSpace = codes.filter(c => c.charAt(this.prefix.length) == " ").length;
-		let separator = codes.length && withSpace > codes.length / 2 ? " " : "";
-		return this.prefix + separator + name;
+		let existing = this.allCodes(libraryID).find(c => this.codeKey(c) == key);
+		return existing || this.newCodeHead(this.storedCodes(libraryID)) + name;
 	},
 
 	// ---------- Context menu ----------
@@ -1115,9 +1173,10 @@ QDACodes = {
 	// Builds the code tree ("cod:theme/subtheme" becomes "theme" > "subtheme").
 	// Levels are matched regardless of case, so "Theme" and "theme" are one
 	// node: `children` is keyed by `node.key` (lower case), while `node.name`
-	// is the casing to show, that of the node's own code when it has one, else
-	// the first one met. `node.code` is the node's code; `node.codes` also
-	// holds the variants that differ only in case or spacing.
+	// is the casing to show, that of the node's code. `node.code` is the node's
+	// code; `node.codes` also holds the variants that differ only in case or
+	// spacing. `codes` must include every parent, as allCodes() does, so that
+	// every node has a code.
 	buildTree(codes) {
 		let root = { name: "", key: "", code: null, codes: [], children: new Map() };
 		for (let code of codes) {
@@ -1169,7 +1228,7 @@ QDACodes = {
 	// How many codes in this subtree are on all selected annotations
 	countApplied(node, items) {
 		let n = 0;
-		if (node.code && items.every(item => item.hasTag(node.code))) n++;
+		if (items.every(item => item.hasTag(node.code))) n++;
 		for (let child of node.children.values()) {
 			n += this.countApplied(child, items);
 		}
@@ -1384,6 +1443,9 @@ QDACodes = {
 		next.updatedAt = this.metaTime(meta.get(key));
 		meta.set(key, next);
 		this.saveCodeMeta();
+		if (next.color || next.memo) {
+			this.keepParentCodes(libraryID, [key]);
+		}
 		this.scheduleSyncNote(libraryID);
 		this.notifyCodeMetaChanged(libraryID);
 		return { ...next };
@@ -1408,6 +1470,9 @@ QDACodes = {
 		}
 		if (changed) {
 			this.saveCodeMeta();
+			if (color) {
+				this.keepParentCodes(libraryID, keys);
+			}
 			this.scheduleSyncNote(libraryID);
 			this.notifyCodeMetaChanged(libraryID);
 		}
@@ -1460,10 +1525,7 @@ QDACodes = {
 				: live(newKey);
 			results.set(newKey, this.mergeMetaRecords(target, live(oldKey)));
 		}
-		let renamed = new Set(renames.map(([oldCode]) => oldCode));
-		let remaining = new Set(this.allCodes(libraryID)
-			.filter(c => !renamed.has(c))
-			.map(c => this.codeKey(c)));
+		let remaining = this.remainingKeys(libraryID, new Set(renames.map(([oldCode]) => oldCode)));
 		for (let oldKey of sources.keys()) {
 			if (!results.has(oldKey) && !remaining.has(oldKey)) {
 				meta.set(oldKey, { color: null, memo: "", updatedAt: this.metaTime(meta.get(oldKey)), removed: true });
@@ -1576,6 +1638,7 @@ QDACodes = {
 		}
 		if (stats.colors || stats.memos) {
 			this.saveCodeMeta();
+			this.keepParentCodes(libraryID, plan.items.filter(i => i.color || i.memo).map(i => i.key));
 		}
 		if (pinned && pinned.length && !this.pinnedCodes(libraryID).length) {
 			let existing = this.allCodes(libraryID);
@@ -1587,6 +1650,7 @@ QDACodes = {
 			}
 			codes = codes.slice(0, this.MAX_PINNED);
 			if (codes.length) {
+				this.keepParentCodes(libraryID, codes.map(c => this.codeKey(c)));
 				this.pinned.set(libraryID, codes);
 				this.savePinned();
 				this.notifyPinsChanged(libraryID);
@@ -1716,7 +1780,9 @@ QDACodes = {
 		return null;
 	},
 
-	// The active prefix's part of a sync note, built from this computer's data
+	// The active prefix's part of a sync note, built from this computer's data.
+	// Only stored codes: derived parents would be saved in every codebook that
+	// merges the note.
 	localSection(libraryID) {
 		let meta = {};
 		let entries = [...(this.codeMeta.get(libraryID) || new Map())]
@@ -1724,7 +1790,7 @@ QDACodes = {
 		for (let [key, record] of entries) {
 			meta[key] = this.serializeMeta(record);
 		}
-		return { codes: [...new Set(this.allCodes(libraryID))].sort(), meta };
+		return { codes: this.storedCodes(libraryID).sort(), meta };
 	},
 
 	// A section in a fixed form, to compare two of them
