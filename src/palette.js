@@ -42,7 +42,7 @@ Object.assign(QDACodes, {
 	},
 
 	normalizeSearch(text) {
-		return (text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim();
+		return this.fold(text).trim();
 	},
 
 	// `reader` is null when the picker is opened from the codes panel; then
@@ -76,7 +76,7 @@ Object.assign(QDACodes, {
 			fromPanel: !!options.fromPanel,
 			items,
 			libraryID: items[0].libraryID,
-			openPath: [], // open nodes, one per column starting from the second
+			openPath: [], // keys of the open nodes, one per column starting from the second
 			query: "",
 			highlight: 0,
 			results: [],
@@ -216,11 +216,11 @@ Object.assign(QDACodes, {
 		// Revalidate the open path (codes may have changed)
 		let nodes = [tree];
 		let validPath = [];
-		for (let name of state.openPath) {
-			let next = nodes[nodes.length - 1].children.get(name);
+		for (let key of state.openPath) {
+			let next = nodes[nodes.length - 1].children.get(key);
 			if (!next || !next.children.size) break;
 			nodes.push(next);
-			validPath.push(name);
+			validPath.push(key);
 		}
 		state.openPath = validPath;
 
@@ -243,10 +243,10 @@ Object.assign(QDACodes, {
 					label: child.name,
 					code: child.code,
 					hasChildren,
-					open: state.openPath[depth] == child.name,
+					open: state.openPath[depth] == child.key,
 					count: hasChildren ? this.countApplied(child, state.items) : 0,
 					onOpen: () => {
-						state.openPath = state.openPath.slice(0, depth).concat(child.name);
+						state.openPath = state.openPath.slice(0, depth).concat(child.key);
 						this.renderColumns(state);
 						let cols = state.body.querySelector(".qp-columns");
 						cols.scrollLeft = cols.scrollWidth;
@@ -396,7 +396,7 @@ Object.assign(QDACodes, {
 		state.query = "";
 		// Open the columns down to the newly created code
 		let parts = this.codeParts(code);
-		state.openPath = parts.slice(0, -1);
+		state.openPath = parts.slice(0, -1).map(part => part.toLowerCase());
 		if (state.panel.state == "open" || state.panel.state == "showing") {
 			this.renderPalette(state);
 			state.input.focus();

@@ -46,7 +46,7 @@ When several annotations are selected in the sidebar, everything applies to all 
 - **Ctrl+Shift+D:** reapplies the last code used. Typical flow: highlight a passage, then press Ctrl+Shift+D.
 - **Ctrl+Shift+E:** opens the code picker.
 
-On macOS, use ⌘ instead of Ctrl. The shortcuts work in reader tabs, but not in readers opened in a separate window.
+On macOS, use ⌘ instead of Ctrl. The shortcuts work in reader tabs and in readers opened in a separate window.
 
 ### Codebook
 
@@ -59,13 +59,14 @@ Only annotations stored in Zotero are supported. Annotations embedded in the PDF
 Open the panel from **Tools → QDA Codes Panel** or from **Codes panel…** in an annotation's menu. From the annotation menu, the panel opens already filtered to that document.
 
 - **Documents:** at the top left, the documents of the current scope that have coded segments, with how many each has. As in MAXQDA, you can **activate** documents by clicking them or ticking their box. When some documents are active, the code counts and the segments only come from them. When none is active, segments from all documents are shown. **All** activates every document in the list (handy after typing in the document filter) and **None** deactivates them all. Double-clicking a document opens it.
-- **Code tree:** at the bottom left, with the number of segments for each code. A branch's number adds up its own segments and those of its subcodes, counting each segment once. Codes without segments are dimmed and can be hidden. The filter box searches the code path. **Expand** and **Collapse** open or close every branch.
+- **Code tree:** at the bottom left, with the number of segments for each code. A branch's number adds up its own segments and those of its subcodes, counting each segment once. Codes without segments are dimmed and can be hidden. The filter box searches the code path, ignoring case and accents. Codes that differ only in case (`Theme` and `theme`) appear as one code. **Expand** and **Collapse** open or close every branch.
 - **Renaming codes:** right-click a code and choose **Rename code…** (or select it and press F2).
   - The code is renamed on every annotation of the library, and its subcodes move along with it.
   - Typing a path with `/` moves the code to another level, for example `theme/subtheme`.
   - If the new name is a code that already exists, the panel asks before merging the two.
+  - All annotations are renamed together: if something goes wrong, none of them is changed.
 - **Several codes at once:** click a code to see its segments, and **Ctrl+click** (⌘+click on macOS) other codes to add their segments to the list. A segment that has more than one of the chosen codes is listed once.
-- **Segments:** on the right, the segments for the chosen codes, grouped by work (author, year and title), with page, text, comment and every code on each segment. "Include subcodes" controls whether segments of child codes are included.
+- **Segments:** on the right, the segments for the chosen codes, grouped by work (author, year and title), with page, text, comment and every code on each segment. Image annotations show a thumbnail of the selected area (Zotero creates it when the document is opened in the reader; until then, the segment shows “[image area]”). "Include subcodes" controls whether segments of child codes are included.
 - **Opening a segment:** clicking a segment opens its document in Zotero right at that annotation, and the panel stays in front so you can go through segments one after another. Double-clicking also brings the Zotero window to the front. Clicking a code chip on a segment switches the panel to that code (Ctrl+click adds it).
 - **Selecting segments:** Ctrl+click picks several segments, Shift+click picks a range, Ctrl+A picks all of them and Esc clears the selection.
 - **Coding from the panel:** right-click the selected segments for a menu with:

@@ -26,9 +26,14 @@ QDACodes = {
 	codebook: new Map(),
 	// libraryID -> most recently applied codes (first one is the latest)
 	recent: new Map(),
+	READER_WINDOW_TYPE: "zotero:reader",
 	notifierID: null,
 	refreshTimer: null,
 	pendingLibraries: new Set(),
+	// While > 0, a batch edit (renameCodes) is running and refreshes wait for it
+	_batchDepth: 0,
+	// Standalone reader windows that have our keydown listener
+	_readerWindows: new Set(),
 	collator: new Intl.Collator(undefined, { sensitivity: "base", numeric: true }),
 
 	init({ id, version }) {
@@ -115,12 +120,65 @@ QDACodes = {
 				this.addToWindow(win);
 			}
 		}
+		// Readers opened in their own window (not in a tab of the main window)
+		for (let win of Services.wm.getEnumerator(this.READER_WINDOW_TYPE)) {
+			this.addToReaderWindow(win);
+		}
+		if (this._windowListener) return;
+		this._windowListener = {
+			onOpenWindow: (xulWindow) => {
+				let win = xulWindow.docShell.domWindow;
+				win.addEventListener("load", () => {
+					try {
+						if (this.isReaderWindow(win)) {
+							this.addToReaderWindow(win);
+						}
+					}
+					catch (e) {
+						Zotero.logError(e);
+					}
+				}, { once: true });
+			},
+			onCloseWindow: (xulWindow) => {
+				let win = xulWindow.docShell.domWindow;
+				if (this._readerWindows.has(win)) {
+					this.removeFromReaderWindow(win);
+				}
+			},
+			onWindowTitleChange() {}
+		};
+		Services.wm.addListener(this._windowListener);
 	},
 
 	removeFromAllWindows() {
 		for (let win of Zotero.getMainWindows()) {
 			this.removeFromWindow(win);
 		}
+		if (this._windowListener) {
+			Services.wm.removeListener(this._windowListener);
+			this._windowListener = null;
+		}
+		for (let win of [...this._readerWindows]) {
+			this.removeFromReaderWindow(win);
+		}
+	},
+
+	isReaderWindow(win) {
+		return win.document.documentElement.getAttribute("windowtype") == this.READER_WINDOW_TYPE;
+	},
+
+	addToReaderWindow(win) {
+		if (this._readerWindows.has(win)) return;
+		win.addEventListener("keydown", this._onKeyDown, true);
+		this._readerWindows.add(win);
+	},
+
+	removeFromReaderWindow(win) {
+		try {
+			win.removeEventListener("keydown", this._onKeyDown, true);
+		}
+		catch (e) {}
+		this._readerWindows.delete(win);
 	},
 
 	addToWindow(win) {
@@ -187,9 +245,14 @@ QDACodes = {
 	},
 
 	getActiveReader(win) {
-		let tabID = win.Zotero_Tabs && win.Zotero_Tabs.selectedID;
+		let readers = Zotero.Reader._readers || [];
+		if (!win.Zotero_Tabs) {
+			// Standalone reader window: one reader, which lives in this window
+			return readers.find(r => r._window === win) || null;
+		}
+		let tabID = win.Zotero_Tabs.selectedID;
 		if (!tabID) return null;
-		return (Zotero.Reader._readers || []).find(r => r.tabID == tabID) || null;
+		return readers.find(r => r.tabID == tabID) || null;
 	},
 
 	getSelectedAnnotations(reader) {
@@ -233,7 +296,8 @@ QDACodes = {
 
 	toast(win, text) {
 		try {
-			let progressWin = new Zotero.ProgressWindow({ window: win, closeOnClick: true });
+			let parent = win && !win.closed ? win : Zotero.getMainWindow();
+			let progressWin = new Zotero.ProgressWindow({ window: parent, closeOnClick: true });
 			progressWin.changeHeadline("QDA Codes");
 			progressWin.addDescription(text);
 			progressWin.show();
@@ -277,7 +341,9 @@ QDACodes = {
 			}
 			return;
 		}
-		let mainWin = Zotero.getMainWindow();
+		// From a standalone reader window, the main window may be closed
+		let mainWin = Zotero.getMainWindow() || Services.wm.getMostRecentWindow(this.READER_WINDOW_TYPE);
+		if (!mainWin) return;
 		let args = { qda: this, options };
 		args.wrappedJSObject = args;
 		mainWin.openDialog(
@@ -318,6 +384,11 @@ QDACodes = {
 				win.QDAPanel?.reload();
 			}
 		}).catch(e => Zotero.logError(e));
+	},
+
+	// Lower case without accents, for every search and filter
+	fold(str) {
+		return String(str || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
 	},
 
 	isCode(tagName) {
@@ -443,28 +514,95 @@ QDACodes = {
 
 	// Renames codes on every annotation of the library, and in the codebook and
 	// recent codes. `renames` is a list of [oldCode, newCode]; when newCode
-	// already exists, the two codes are merged.
+	// already exists, the two codes are merged. Every item is changed in a
+	// single transaction, so an error leaves none of them renamed. Returns the
+	// number of items left unchanged because they aren't editable.
 	async renameCodes(libraryID, renames) {
-		for (let [oldCode, newCode] of renames) {
-			let tagID = Zotero.Tags.getID(oldCode);
-			if (!tagID) continue;
-			let itemIDs = await Zotero.Tags.getTagItems(libraryID, tagID);
-			if (itemIDs.length) {
-				await Zotero.Tags.rename(libraryID, oldCode, newCode);
+		let library = Zotero.Libraries.get(libraryID);
+		if (!library || !library.editable) {
+			throw new Error("This library is read-only.");
+		}
+		renames = renames.filter(([oldCode, newCode]) => oldCode != newCode);
+		let skipped = new Set();
+		this._batchDepth++;
+		try {
+			// Tag colors set in Zotero's tag selector move to the new name, as
+			// Zotero.Tags.rename() does
+			let colors = [];
+			for (let [oldCode, newCode] of renames) {
+				let color = Zotero.Tags.getColor(libraryID, oldCode);
+				if (color && !Zotero.Tags.getColor(libraryID, newCode)) {
+					colors.push([oldCode, newCode, color]);
+				}
+			}
+
+			// Zotero.Tags.rename() runs its own transaction, and Zotero's
+			// transactions don't nest (an inner one waits for the outer one to
+			// end, then times out), so the tags are replaced item by item.
+			await Zotero.DB.executeTransaction(async () => {
+				let oldTagIDs = [];
+				for (let [oldCode, newCode] of renames) {
+					let tagID = Zotero.Tags.getID(oldCode);
+					if (!tagID) continue;
+					oldTagIDs.push(tagID);
+					let itemIDs = await Zotero.Tags.getTagItems(libraryID, tagID);
+					if (!itemIDs.length) continue;
+					let items = await Zotero.Items.getAsync(itemIDs);
+					await Zotero.Items.loadDataTypes(items, ["tags"]);
+					for (let item of items) {
+						if (!item.isEditable()) {
+							skipped.add(item.id);
+							continue;
+						}
+						if (item.hasTag(newCode)) {
+							item.removeTag(oldCode);
+						}
+						else {
+							item.replaceTag(oldCode, newCode);
+						}
+						await item.save();
+					}
+				}
+				// Old tags that no item uses anymore
+				await Zotero.Tags.purge(oldTagIDs);
+			});
+
+			if (colors.length) {
+				await Zotero.DB.executeTransaction(async () => {
+					for (let [oldCode, newCode, color] of colors) {
+						await Zotero.Tags.setColor(libraryID, oldCode);
+						await Zotero.Tags.setColor(libraryID, newCode, color.color, color.position);
+					}
+				});
+			}
+
+			let map = new Map(renames);
+			let book = this.codebook.get(libraryID);
+			if (book) {
+				this.codebook.set(libraryID, new Set([...book].map(c => map.get(c) || c)));
+				this.saveCodebook();
+			}
+			let recent = this.recent.get(libraryID);
+			if (recent) {
+				this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
+				this.saveRecent();
 			}
 		}
-		let map = new Map(renames);
-		let book = this.codebook.get(libraryID);
-		if (book) {
-			this.codebook.set(libraryID, new Set([...book].map(c => map.get(c) || c)));
-			this.saveCodebook();
+		finally {
+			// One refresh for the whole batch, instead of one per notification
+			this._batchDepth--;
+			this.pendingLibraries.delete(libraryID);
+			try {
+				await this.refreshLibrary(libraryID);
+			}
+			catch (e) {
+				Zotero.logError(e);
+			}
+			if (!this._batchDepth && this.pendingLibraries.size) {
+				this.scheduleRefresh();
+			}
 		}
-		let recent = this.recent.get(libraryID);
-		if (recent) {
-			this.recent.set(libraryID, [...new Set(recent.map(c => map.get(c) || c))]);
-			this.saveRecent();
-		}
-		await this.refreshLibrary(libraryID);
+		return skipped.size;
 	},
 
 	// Recent codes that still exist (in the codebook or in use)
@@ -505,6 +643,12 @@ QDACodes = {
 		for (let libraryID of libraries) {
 			this.pendingLibraries.add(libraryID);
 		}
+		// During a batch edit, the libraries are refreshed when it ends
+		if (this._batchDepth) return;
+		this.scheduleRefresh();
+	},
+
+	scheduleRefresh() {
 		if (this.refreshTimer) {
 			clearTimeout(this.refreshTimer);
 		}
@@ -613,17 +757,28 @@ QDACodes = {
 	},
 
 	// Builds the code tree ("cod:theme/subtheme" becomes "theme" > "subtheme").
+	// Levels are matched regardless of case, so "Theme" and "theme" are one
+	// node: `children` is keyed by `node.key` (lower case), while `node.name`
+	// is the casing to show, that of the node's own code when it has one, else
+	// the first one met. `node.code` is the node's code; `node.codes` also
+	// holds the variants that differ only in case or spacing.
 	buildTree(codes) {
-		let root = { name: "", code: null, children: new Map() };
+		let root = { name: "", key: "", code: null, codes: [], children: new Map() };
 		for (let code of codes) {
 			let node = root;
-			for (let part of this.codeParts(code)) {
-				if (!node.children.has(part)) {
-					node.children.set(part, { name: part, code: null, children: new Map() });
+			let parts = this.codeParts(code);
+			for (let part of parts) {
+				let key = part.toLowerCase();
+				if (!node.children.has(key)) {
+					node.children.set(key, { name: part, key, code: null, codes: [], children: new Map() });
 				}
-				node = node.children.get(part);
+				node = node.children.get(key);
 			}
-			node.code = code;
+			if (!node.code) {
+				node.code = code;
+				node.name = parts[parts.length - 1];
+			}
+			node.codes.push(code);
 		}
 		return root;
 	},

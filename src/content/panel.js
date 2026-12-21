@@ -1,4 +1,4 @@
-/* global ChromeUtils, Services, window, document */
+/* global ChromeUtils, Services, PathUtils, window, document */
 "use strict";
 
 var { Zotero } = ChromeUtils.importESModule("chrome://zotero/content/zotero.mjs");
@@ -29,9 +29,16 @@ function escapeHTML(str) {
 		.replace(/"/g, "&quot;");
 }
 
-// Lower case without accents, for searching
+// The arguments openPanel() passed to this window ({ qda, options })
+function panelArgs() {
+	let args = window.arguments && window.arguments[0];
+	return (args && (args.wrappedJSObject || args)) || {};
+}
+
+// Lower case without accents, for searching: QDACodes.fold, also usable
+// before QDAPanel.init() has run
 function fold(str) {
-	return String(str).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+	return (QDAPanel.qda || panelArgs().qda).fold(str);
 }
 
 // Parses the segment search:
@@ -116,10 +123,9 @@ function highlightTerms(text, terms) {
 // Firefox caches chrome:// stylesheets by URL until Zotero restarts, and a
 // fixed URL would keep an updated plugin on its old styles.
 (function loadStyleSheet() {
-	let args = window.arguments && window.arguments[0];
-	args = args && (args.wrappedJSObject || args);
+	let qda = panelArgs().qda;
 	let url = "chrome://qdacodes/content/panel.css";
-	url = args && args.qda && args.qda.styleSheetURL ? args.qda.styleSheetURL(url) : url;
+	url = qda && qda.styleSheetURL ? qda.styleSheetURL(url) : url;
 	window.windowUtils.loadSheetUsingURIString(url, window.windowUtils.AUTHOR_SHEET);
 })();
 
@@ -137,6 +143,8 @@ var QDAPanel = {
 	docs: new Map(), // topItemID -> { title, label }
 	tree: null,
 	nodesByPath: new Map(),
+	pathsByKey: new Map(), // lower-case path -> node.path
+	codeToPath: new Map(), // code (tag name) -> node.path
 	selectedPaths: new Set(), // codes picked in the tree (Ctrl+click adds more)
 	listedSegments: [], // segments shown on the right, in display order
 	selectedSegmentIDs: new Set(), // segments picked on the right
@@ -148,8 +156,7 @@ var QDAPanel = {
 	collator: new Intl.Collator(undefined, { sensitivity: "base", numeric: true }),
 
 	async init() {
-		let args = window.arguments && window.arguments[0];
-		args = args && (args.wrappedJSObject || args);
+		let args = panelArgs();
 		this.qda = args.qda;
 		let options = args.options || {};
 
@@ -214,7 +221,7 @@ var QDAPanel = {
 		});
 		this.$("refresh-button").addEventListener("click", () => this.reload());
 		this.$("code-filter").addEventListener("input", (event) => {
-			this.filterText = event.target.value.trim().toLowerCase();
+			this.filterText = fold(event.target.value.trim());
 			this.renderTree();
 		});
 		this.$("hide-empty").addEventListener("change", () => this.renderTree());
@@ -505,6 +512,8 @@ var QDAPanel = {
 		}
 		let tree = this.qda.buildTree([...codes]);
 		this.nodesByPath = new Map();
+		this.pathsByKey = new Map();
+		this.codeToPath = new Map();
 
 		let segmentsByCode = new Map();
 		for (let segment of this.segments) {
@@ -514,10 +523,17 @@ var QDAPanel = {
 			}
 		}
 
+		// node.path joins the display names, so it is unique regardless of case
 		let walk = (node, parentPath, depth) => {
 			node.path = parentPath === null ? "" : (parentPath ? parentPath + "/" : "") + node.name;
+			node.foldedPath = fold(node.path);
 			node.depth = depth;
-			node.direct = node.code ? (segmentsByCode.get(node.code) || new Set()) : new Set();
+			// Variants of the code that differ only in case or spacing count together
+			node.direct = new Set();
+			for (let code of node.codes) {
+				for (let id of segmentsByCode.get(code) || []) node.direct.add(id);
+				this.codeToPath.set(code, node.path);
+			}
 			node.total = new Set(node.direct);
 			node.sorted = this.qda.sortedChildren(node);
 			for (let child of node.sorted) {
@@ -526,6 +542,7 @@ var QDAPanel = {
 			}
 			if (parentPath !== null) {
 				this.nodesByPath.set(node.path, node);
+				this.pathsByKey.set(node.path.toLowerCase(), node.path);
 			}
 		};
 		walk(tree, null, -1);
@@ -569,9 +586,12 @@ var QDAPanel = {
 			? this.scopeSegments.filter(s => this.activeDocs.has(s.topID))
 			: this.scopeSegments;
 		this.buildTree();
-		for (let path of [...this.selectedPaths]) {
-			if (!this.nodesByPath.has(path)) this.selectedPaths.delete(path);
-		}
+		// Picked and open codes are kept when only their case changed (e.g. after
+		// a rename or merge); picked codes that are gone are dropped.
+		this.selectedPaths = new Set([...this.selectedPaths]
+			.map(path => this.canonicalPath(path))
+			.filter(Boolean));
+		this.expanded = new Set([...this.expanded].map(path => this.canonicalPath(path) || path));
 		this.renderDocs();
 		this.renderTree();
 		this.renderSegments({ keepScroll });
@@ -679,6 +699,10 @@ var QDAPanel = {
 			this.fillScopeMenu();
 			relevant = this.scope.startsWith("collection:");
 		}
+		else if (this.qda._batchDepth) {
+			// A rename is running; renameNode() reloads the panel when it ends
+			return;
+		}
 		else if (type == "item-tag") {
 			relevant = ids.some(id => {
 				let data = extraData && extraData[id];
@@ -705,7 +729,7 @@ var QDAPanel = {
 	nodeVisible(node) {
 		if (this.$("hide-empty").checked && !node.total.size) return false;
 		if (!this.filterText) return true;
-		if (node.path.toLowerCase().includes(this.filterText)) return true;
+		if (node.foldedPath.includes(this.filterText)) return true;
 		return node.sorted.some(child => this.nodeVisible(child));
 	},
 
@@ -844,14 +868,16 @@ var QDAPanel = {
 		if (!Zotero.Libraries.get(this.libraryID).editable) return;
 		let separator = this.qda.HIERARCHY_SEPARATOR;
 		let inSubtree = path => path == node.path || path.startsWith(node.path + separator);
+		// Every code in the branch, with its variants in other case or spacing
 		let codes = [...this.nodesByPath.values()]
-			.filter(n => n.code && inSubtree(n.path))
-			.map(n => n.code);
+			.filter(n => inSubtree(n.path))
+			.flatMap(n => n.codes);
 		if (!codes.length) return;
 		let codeSet = new Set(codes);
 		let annotations = this.allSegments.filter(s => s.codes.some(c => codeSet.has(c))).length;
 
-		let subcodes = codes.filter(c => c != node.code).length;
+		let subcodes = [...this.nodesByPath.values()]
+			.filter(n => n.code && n != node && inSubtree(n.path)).length;
 		let message = `New name for “${this.nodeLabel(node)}”.\n\n`
 			+ `Use “${separator}” for levels (for example “theme${separator}subtheme”).`
 			+ (subcodes ? ` Its ${subcodes} subcode(s) move along with it.` : "")
@@ -866,7 +892,7 @@ var QDAPanel = {
 		}
 		newPath = newPath.split(separator).map(p => p.trim()).filter(Boolean).join(separator);
 		if (!newPath || newPath == node.path) return;
-		if (newPath.startsWith(node.path + separator)) {
+		if (newPath.toLowerCase().startsWith(node.path.toLowerCase() + separator)) {
 			Services.prompt.alert(window, "Rename code", "A code can't be moved inside itself.");
 			return;
 		}
@@ -876,16 +902,25 @@ var QDAPanel = {
 		for (let code of this.qda.allCodes(this.libraryID)) {
 			if (!codeSet.has(code)) existing.set(this.qda.codeKey(code), code);
 		}
+		// The levels below the renamed code, taken from each code's own parts
+		// (not by slicing its tag name, which may differ in case or spacing)
+		let levels = node.depth + 1;
+		let targets = new Map(); // codeKey -> new code, so variants end up as one
 		let renames = [];
 		let merges = [];
 		for (let code of codes) {
-			let path = this.qda.codeParts(code).join(separator);
-			let target = this.qda.codeWithPath(code, newPath + path.slice(node.path.length));
-			let match = existing.get(this.qda.codeKey(target));
+			let rest = this.qda.codeParts(code).slice(levels);
+			let target = this.qda.codeWithPath(code, [newPath, ...rest].join(separator));
+			let key = this.qda.codeKey(target);
+			let match = existing.get(key);
 			if (match) {
 				target = match;
-				merges.push(match);
+				if (!merges.includes(match)) merges.push(match);
 			}
+			else if (targets.has(key)) {
+				target = targets.get(key);
+			}
+			targets.set(key, target);
 			if (target != code) renames.push([code, target]);
 		}
 		if (!renames.length) return;
@@ -897,16 +932,21 @@ var QDAPanel = {
 		}
 
 		this.setStatus("Renaming…");
+		let skipped = 0;
 		try {
-			await this.qda.renameCodes(this.libraryID, renames);
+			skipped = await this.qda.renameCodes(this.libraryID, renames);
 		}
 		catch (e) {
 			Zotero.logError(e);
+			await this.reload({ quiet: true });
 			this.setStatus("Error renaming the code: " + e);
 			return;
 		}
-		// Keep the renamed branch picked and open
-		let movePath = path => (inSubtree(path) ? newPath + path.slice(node.path.length) : path);
+		// Keep the renamed branch picked and open (tree paths join node names,
+		// so slicing them by levels is safe)
+		let movePath = path => (inSubtree(path)
+			? [newPath, ...path.split(separator).slice(levels)].join(separator)
+			: path);
 		this.selectedPaths = new Set([...this.selectedPaths].map(movePath));
 		this.expanded = new Set([...this.expanded].map(movePath));
 		let parts = newPath.split(separator);
@@ -915,14 +955,17 @@ var QDAPanel = {
 		}
 		await this.reload({ quiet: true });
 		this.setStatus(`Code “${this.nodeLabel(node)}” renamed to “${newPath.split(separator).join(" › ")}”`
-			+ ` (${annotations} annotation(s)).`);
+			+ ` (${annotations} annotation(s)).`
+			+ (skipped ? ` ${skipped} item(s) you can't edit kept the old name.` : ""));
 	},
 
 	pathForCode(code) {
-		for (let [path, node] of this.nodesByPath) {
-			if (node.code == code) return path;
-		}
-		return null;
+		return this.codeToPath.get(code) || null;
+	},
+
+	// The tree path matching `path` regardless of case, or null
+	canonicalPath(path) {
+		return this.nodesByPath.has(path) ? path : this.pathsByKey.get(path.toLowerCase()) || null;
 	},
 
 	selectedNodes() {
@@ -1064,12 +1107,16 @@ var QDAPanel = {
 			return;
 		}
 
+		let countByDoc = new Map();
+		for (let segment of segments) {
+			countByDoc.set(segment.topID, (countByDoc.get(segment.topID) || 0) + 1);
+		}
 		let group = null;
 		let lastTopID = null;
 		for (let segment of segments) {
 			if (segment.topID != lastTopID) {
 				lastTopID = segment.topID;
-				let count = segments.filter(s => s.topID == segment.topID).length;
+				let count = countByDoc.get(segment.topID);
 				group = h("div", { className: "doc-group" },
 					h("div", { className: "doc-header" },
 						h("span", { className: "doc-title", text: this.docs.get(segment.topID).title }),
@@ -1091,7 +1138,9 @@ var QDAPanel = {
 		);
 
 		let terms = this.search && this.search.terms;
-		let text = segment.text
+		let text = segment.type == "image"
+			? this.segmentImage(segment)
+			: segment.text
 			? h("div", { className: "segment-text" }, ...highlightTerms(segment.text, terms))
 			: h("div", {
 				className: "segment-text placeholder",
@@ -1101,7 +1150,7 @@ var QDAPanel = {
 		let chips = h("div", { className: "segment-codes" });
 		for (let code of segment.codes) {
 			let nodePath = this.pathForCode(code);
-			let isCurrent = nodes.some(node => node.code == code
+			let isCurrent = nodes.some(node => node.codes.includes(code)
 				|| (nodePath && nodePath.startsWith(node.path + "/")));
 			let chip = h("span", {
 				className: "chip" + (isCurrent ? " current" : ""),
@@ -1149,6 +1198,33 @@ var QDAPanel = {
 			this.showSegmentMenu(event.screenX, event.screenY);
 		});
 		return card;
+	},
+
+	// Image annotations show the picture Zotero keeps in its cache (made when
+	// the document is opened in the reader), or a placeholder without it.
+	segmentImage(segment) {
+		let box = h("div", { className: "segment-text" });
+		let showPlaceholder = () => {
+			box.className = "segment-text placeholder";
+			box.replaceChildren("[image area]");
+		};
+		let src = null;
+		try {
+			let path = Zotero.Annotations.getCacheImagePath(segment.item);
+			if (path) src = PathUtils.toFileURI(path);
+		}
+		catch (e) {
+			Zotero.logError(e);
+		}
+		if (!src) {
+			showPlaceholder();
+			return box;
+		}
+		let img = h("img", { className: "segment-image", alt: "Image area", draggable: "false" });
+		img.addEventListener("error", showPlaceholder, { once: true });
+		img.src = src;
+		box.append(img);
+		return box;
 	},
 
 	onSegmentClick(event, segment) {
