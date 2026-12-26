@@ -5,7 +5,7 @@ In the PDF, EPUB or snapshot reader, codes are the tags that start with `cod:`.
 You apply codes to annotations from the right-click menu, from a horizontal code picker or with keyboard shortcuts,
 and you retrieve the segments for each code in a dedicated panel.
 
-**Version 1.0.0.**
+**Version 1.0.1.**
 
 ## Features at a glance
 
@@ -15,9 +15,8 @@ and you retrieve the segments for each code in a dedicated panel.
 - **Analysis:** Code × Document (or × Collection) and Code Co-occurrence matrices, with heatmaps or bubbles and drill-down to the segments.
 - **Export and import:** segments as CSV (for Excel or R) or Markdown, matrices as CSV, and the codebook as Markdown (for a methods appendix), JSON (backup) or **REFI-QDA `.qdc`**, the open codebook exchange format of MAXQDA, NVivo, ATLAS.ti and other QDA software. Codebooks can be imported back from JSON or `.qdc`.
 
-> **Who made it:** this plugin was written entirely by **Claude** (Anthropic's AI model, Claude Opus 5.5),
-> working in Claude Code at the request of the repository owner, who defined what it should do, used it on a
-> real library and reported the bugs. All of the code, the packaging script and this README were written by Claude.
+> **How it was made:** the author decided what the plugin should do, used it on a real library and reported the bugs.
+> The code, the packaging script and this README were written by AI, with [Claude Code](https://claude.com/claude-code), from Anthropic.
 
 ## Installation
 
